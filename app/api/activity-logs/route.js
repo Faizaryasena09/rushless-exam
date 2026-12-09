@@ -52,12 +52,12 @@ function buildFilters(searchParams) {
     const search = (searchParams.get('search') || '').trim();
     if (search) {
         conditions.push(`(
-            l.username LIKE ? OR l.action LIKE ? OR l.ip_address LIKE ? OR l.details LIKE ?
+            l.username LIKE ? OR u.name LIKE ? OR l.action LIKE ? OR l.ip_address LIKE ? OR l.details LIKE ?
             OR l.path LIKE ? OR l.method LIKE ? OR l.request_id LIKE ? OR l.error_name LIKE ?
             OR l.user_agent LIKE ? OR l.stack_trace LIKE ? OR u.role LIKE ?
         )`);
         const wild = `%${search}%`;
-        values.push(wild, wild, wild, wild, wild, wild, wild, wild, wild, wild, wild);
+        values.push(wild, wild, wild, wild, wild, wild, wild, wild, wild, wild, wild, wild);
     }
 
     return {
@@ -68,7 +68,7 @@ function buildFilters(searchParams) {
 
 function toCsv(logs) {
     const headers = [
-        'id', 'created_at', 'level', 'action', 'user_id', 'username', 'user_role',
+        'id', 'created_at', 'level', 'action', 'user_id', 'username', 'user_name', 'user_role',
         'ip_address', 'method', 'path', 'status_code', 'request_id',
         'duration_ms', 'user_agent', 'error_name', 'details'
     ];
@@ -101,7 +101,7 @@ export async function GET(request) {
         const format = (searchParams.get('format') || '').toLowerCase();
         const { whereClause, values } = buildFilters(searchParams);
 
-        const columns = `l.id, l.user_id, l.username, u.role AS user_role, l.ip_address, l.action, l.level, l.details,
+        const columns = `l.id, l.user_id, l.username, u.name AS user_name, u.role AS user_role, l.ip_address, l.action, l.level, l.details,
             l.request_id, l.method, l.path, l.status_code, l.user_agent, l.error_name, l.stack_trace, l.duration_ms, l.created_at`;
 
         // Ekspor CSV (mengikuti filter yang aktif)

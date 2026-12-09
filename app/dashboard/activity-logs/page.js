@@ -591,10 +591,10 @@ export default function ActivityLogsPage() {
                                         <p className="text-[11px] text-slate-400 font-mono">{log.action} � #{log.id}</p>
                                     </td>
                                     <td className="px-4 py-3">
-                                        {log.username ? (
+                                        {log.username || log.user_name ? (
                                             <>
                                                 <div className="flex items-center gap-1.5 flex-wrap">
-                                                    <p className="text-xs font-semibold text-slate-700 dark:text-slate-200">{log.username}</p>
+                                                    <p className="text-xs font-semibold text-slate-700 dark:text-slate-200">{log.user_name || log.username}</p>
                                                     {log.user_role && (
                                                         <span className={`inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-bold uppercase ${
                                                             log.user_role === 'teacher'
@@ -607,7 +607,9 @@ export default function ActivityLogsPage() {
                                                         </span>
                                                     )}
                                                 </div>
-                                                <p className="text-[11px] text-slate-400">ID user: {log.user_id ?? '-'}</p>
+                                                <p className="text-[11px] text-slate-400">
+                                                    {log.username ? `@${log.username} • ` : ''}ID user: {log.user_id ?? '-'}
+                                                </p>
                                             </>
                                         ) : (
                                             <p className="text-xs text-slate-400 italic">sistem{log.user_id ? ` � ID ${log.user_id}` : ''}</p>
@@ -670,7 +672,7 @@ export default function ActivityLogsPage() {
                             </div>
                             <p className="text-[11px] text-slate-400 mt-1 font-mono">{log.action} � #{log.id} � {formatTime(log.created_at, appTimezone)}</p>
                             <div className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-[11px] text-slate-500 dark:text-slate-400">
-                                <span>{log.username ? `${log.username} (ID ${log.user_id ?? '-'})` : 'sistem'}</span>
+                                <span>{(log.user_name || log.username) ? `${log.user_name || log.username} (ID ${log.user_id ?? '-'})` : 'sistem'}</span>
                                 <span className="font-mono">{log.ip_address || '-'}</span>
                                 {log.path && <span className="font-mono truncate max-w-full">{log.method} {log.path}</span>}
                             </div>
@@ -730,7 +732,9 @@ export default function ActivityLogsPage() {
                             <div className="grid grid-cols-2 gap-2 text-xs">
                                 <Meta label="Waktu" value={formatTime(selected.created_at, appTimezone)} />
                                 <Meta label="Level" value={(LEVEL_META[selected.level] || LEVEL_META.info).label} />
-                                <Meta label="Username" value={selected.username || 'sistem'} />
+                                <Meta label="Nama" value={selected.user_name || selected.username || 'sistem'} />
+                                <Meta label="Username" value={selected.username || '-'} />
+                                <Meta label="Peran" value={selected.user_role === 'teacher' ? 'Guru' : (selected.user_role || '-')} />
                                 <Meta label="User ID" value={selected.user_id ?? '-'} />
                                 <Meta label="IP Address" value={selected.ip_address || '-'} />
                                 <Meta label="HTTP Method" value={selected.method || '-'} />

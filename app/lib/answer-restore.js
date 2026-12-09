@@ -203,7 +203,7 @@ export async function previewRestore(attemptId) {
  * Pulihkan jawaban dari arsip ke percobaan siswa.
  * Otomatis membuat attempt baru bila attempt aslinya sudah dihapus.
  */
-export async function restoreArchivedAnswers({ attemptId, mode = 'rescore', adminUsername = null, targetAttemptId: overrideAttemptId = null }) {
+export async function restoreArchivedAnswers({ attemptId, mode = 'rescore', adminUserId = null, adminUsername = null, targetAttemptId: overrideAttemptId = null }) {
     if (!RESTORE_MODES.includes(mode)) {
         throw new Error(`Mode pemulihan tidak dikenal: ${mode}`);
     }
@@ -383,13 +383,13 @@ export async function restoreArchivedAnswers({ attemptId, mode = 'rescore', admi
     });
 
     logActivity({
-        userId: archivedUserId,
+        userId: adminUserId,
         username: adminUsername,
         action: recreated ? 'ANSWER_RESTORE_RECREATE' : 'ANSWER_RESTORE',
         level: 'warn',
         details: recreated
-            ? `Recreate attempt dari arsip ${attemptId} → attempt baru ${targetAttemptId} (mode=${mode}, ${rows.length} jawaban, skor ${finalScore.toFixed(2)})`
-            : `Restore attempt ${attemptId} mode=${mode}: ${rows.length} jawaban, skor ${finalScore.toFixed(2)} (sebelumnya ${existing.score})`
+            ? `Recreate attempt siswa #${archivedUserId} dari arsip ${attemptId} → attempt baru ${targetAttemptId} (mode=${mode}, ${rows.length} jawaban, skor ${finalScore.toFixed(2)})`
+            : `Restore attempt ${attemptId} (siswa #${archivedUserId}) mode=${mode}: ${rows.length} jawaban, skor ${finalScore.toFixed(2)} (sebelumnya ${existing.score})`
     });
 
     console.log(`[AnswerRestore] ${recreated ? 'Recreate' : 'Restore'} attempt ${attemptId}` +
@@ -422,6 +422,7 @@ export async function restoreExamArchivedAnswers({
     examId,
     mode = 'rescore',
     conflictStrategy = 'skip_if_other_attempt',
+    adminUserId = null,
     adminUsername = null
 }) {
     if (!RESTORE_MODES.includes(mode)) {
@@ -483,6 +484,7 @@ export async function restoreExamArchivedAnswers({
             const res = await restoreArchivedAnswers({
                 attemptId: aid,
                 mode,
+                adminUserId,
                 adminUsername,
                 targetAttemptId: overrideAttemptId
             });
@@ -518,7 +520,7 @@ export async function restoreExamArchivedAnswers({
  * - Recovery hasil "recreate": attempt yang dibuat ulang dihapus lagi,
  *   sehingga kembali ke kondisi sebelum pemulihan.
  */
-export async function undoRestore({ attemptId, adminUsername = null }) {
+export async function undoRestore({ attemptId, adminUserId = null, adminUsername = null }) {
     await ensureRestoreBackupTable();
 
     const backups = await query({
@@ -619,7 +621,7 @@ export async function undoRestore({ attemptId, adminUsername = null }) {
     });
 
     logActivity({
-        userId: attempt ? attempt.user_id : group[0].user_id,
+        userId: adminUserId,
         username: adminUsername,
         action: 'ANSWER_RESTORE_UNDO',
         level: 'warn',

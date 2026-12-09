@@ -520,6 +520,7 @@ export async function POST(request) {
             const result = await restoreArchivedAnswers({
                 attemptId,
                 mode,
+                adminUserId: session.user.id,
                 adminUsername: session.user.username,
                 targetAttemptId
             });
@@ -556,6 +557,7 @@ export async function POST(request) {
                 includeArchiveAttempts: !!includeArchiveAttempts,
                 regradeAfterRestore: !!regradeAfterRestore,
                 restoreAsArchived: !!restoreAsArchived,
+                adminUserId: session.user.id,
                 adminUsername: session.user.username
             });
 
@@ -577,6 +579,7 @@ export async function POST(request) {
                 examId,
                 mode,
                 conflictStrategy,
+                adminUserId: session.user.id,
                 adminUsername: session.user.username
             });
 
@@ -590,7 +593,11 @@ export async function POST(request) {
             const { attemptId } = body;
             if (!attemptId) return NextResponse.json({ message: 'attemptId wajib diisi' }, { status: 400 });
 
-            const result = await undoRestore({ attemptId, adminUsername: session.user.username });
+            const result = await undoRestore({
+                attemptId,
+                adminUserId: session.user.id,
+                adminUsername: session.user.username
+            });
             return NextResponse.json({
                 message: `Pemulihan dibatalkan, ${result.undone} jawaban dikembalikan ke kondisi sebelumnya.`,
                 ...result

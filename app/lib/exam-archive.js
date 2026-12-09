@@ -178,6 +178,7 @@ export async function restoreDeletedExam({
     includeArchiveAttempts = false,
     regradeAfterRestore = false,
     restoreAsArchived = false,
+    adminUserId = null,
     adminUsername = null
 }) {
     await ensureDeletedExamArchiveTable();
@@ -580,7 +581,7 @@ export async function restoreDeletedExam({
     await invalidateExamCache(null);
 
     logActivity({
-        userId: null,
+        userId: adminUserId,
         username: adminUsername,
         action: 'EXAM_RESTORE',
         level: 'warn',
