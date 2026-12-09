@@ -30,7 +30,7 @@ const PAGE_TITLES = [
     { match: '/dashboard/system-overview', label: 'Ringkasan Sistem' },
     { match: '/dashboard/activity-logs', label: 'Log Aktivitas' },
     { match: '/dashboard/session-control', label: 'Kontrol Sesi' },
-    { match: '/dashboard/archive-answers', label: 'Arsip Jawaban' },
+    { match: '/dashboard/archive-answers', label: 'Arsip Ujian & Jawaban' },
     { match: '/dashboard/bank-soal', label: 'Bank Soal' },
     { match: '/dashboard/profile', label: 'Profil Saya' },
     { match: '/dashboard/download-app', label: 'Download Aplikasi' },
