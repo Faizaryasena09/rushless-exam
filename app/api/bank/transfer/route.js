@@ -5,6 +5,7 @@ import { sessionOptions } from '@/app/lib/session';
 import { query, transaction } from '@/app/lib/db';
 import { validateUserSession } from '@/app/lib/auth';
 import { invalidateExamCache, recalculateExamScores, distributeExamPoints } from '@/app/lib/exams';
+import { logFromRequest } from '@/app/lib/logger';
 
 async function getSession(request) {
   const cookieStore = await cookies();
@@ -55,6 +56,12 @@ export async function POST(request) {
             });
           }
         }
+      });
+
+      logFromRequest(request, session, 'BANK_TRANSFER_TO_BANK', 'info', {
+        examId,
+        folderId,
+        count: questionIds.length
       });
 
       return NextResponse.json({ message: `${questionIds.length} questions exported to bank successfully` });
@@ -116,6 +123,11 @@ export async function POST(request) {
       }
       await recalculateExamScores(examId);
       await invalidateExamCache(examId);
+
+      logFromRequest(request, session, 'BANK_TRANSFER_TO_EXAM', 'info', {
+        examId,
+        count: questionIds.length
+      });
 
       return NextResponse.json({ message: `${questionIds.length} questions imported from bank successfully` });
 

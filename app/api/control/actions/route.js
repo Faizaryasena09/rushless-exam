@@ -5,7 +5,7 @@ import { sessionOptions } from '@/app/lib/session';
 import { query, transaction } from '@/app/lib/db';
 import { archiveTempAnswers } from '@/app/lib/temp-archive';
 import { publish } from '@/app/lib/redis-pubsub';
-import { logActivity } from '@/app/lib/logger';
+import { logActivity, logFromRequest } from '@/app/lib/logger';
 import redis, { isRedisReady } from '@/app/lib/redis';
 
 async function getSession(request) {
@@ -113,6 +113,10 @@ export async function POST(request) {
                         await redis.del(lockedKey);
                     }
                 }
+                logFromRequest(request, session, 'CONTROL_TOGGLE_LOCK', 'warn', {
+                    targetUserId: userId,
+                    isLocked: !!userState[0]?.is_locked
+                });
                 return NextResponse.json({ message: 'Login lock toggled.' });
 
             case 'reset_exam':
@@ -163,6 +167,10 @@ export async function POST(request) {
                         ]).catch(() => {});
                     }
                 });
+                logFromRequest(request, session, 'CONTROL_RESET_EXAM', 'warn', {
+                    attemptId,
+                    targetUserId: userId
+                });
                 return NextResponse.json({ message: 'Ujian direset dan siswa dikeluarkan.' });
 
             case 'delete_attempt':
@@ -203,6 +211,10 @@ export async function POST(request) {
                         }
                     }
                 });
+                logFromRequest(request, session, 'CONTROL_DELETE_ATTEMPT', 'warn', {
+                    attemptId,
+                    targetUserId: userId || null
+                });
                 return NextResponse.json({ message: 'Attempt deleted successfully' });
 
             case 'add_time':
@@ -223,6 +235,10 @@ export async function POST(request) {
                         await redis.del(`exam:attempt-meta:${user_id}:${exam_id}`).catch(() => {});
                     }
                 }
+                logFromRequest(request, session, 'CONTROL_ADD_TIME', 'info', {
+                    attemptId,
+                    minutes
+                });
                 return NextResponse.json({ message: `Menambahkan waktu ${minutes} menit.` });
 
             case 'add_time_batch':
@@ -252,6 +268,11 @@ export async function POST(request) {
                         redis.del(`exam:attempt-meta:${row.user_id}:${row.exam_id}`)
                     )).catch(() => {});
                 }
+                logFromRequest(request, session, 'CONTROL_ADD_TIME_BATCH', 'info', {
+                    attemptIdsCount: attemptIds.length,
+                    affectedRows: batchUpdateResult.affectedRows,
+                    minutes: batchMinutes
+                });
                 return NextResponse.json({ message: `Menambahkan waktu ${batchMinutes} menit ke ${batchUpdateResult.affectedRows} siswa.` });
             
             case 'refresh_exams':
@@ -320,6 +341,11 @@ export async function POST(request) {
                     }
                 }
 
+                logFromRequest(request, session, 'CONTROL_FORCE_SUBMIT', 'warn', {
+                    targetUserId: userId,
+                    attemptId
+                });
+
                 return NextResponse.json({ message: 'Sinyal kumpul paksa dikirim.' });
 
             case 'force_submit_all':
@@ -353,6 +379,10 @@ export async function POST(request) {
                     }
                 })();
 
+                logFromRequest(request, session, 'CONTROL_FORCE_SUBMIT_ALL', 'warn', {
+                    target: 'all_in_progress'
+                });
+
                 return NextResponse.json({ message: 'Sinyal kumpul paksa dikirim ke semua siswa aktif.' });
 
             case 'unlock_exam':
@@ -371,6 +401,11 @@ export async function POST(request) {
                 // Signal the student to refresh and clear the lock overlay
                 publish('refresh', { userId });
                 
+                logFromRequest(request, session, 'CONTROL_UNLOCK_EXAM', 'warn', {
+                    attemptId,
+                    targetUserId: userId || null
+                });
+
                 return NextResponse.json({ message: 'Kunci pelanggaran ujian dihapus.' });
 
             default:

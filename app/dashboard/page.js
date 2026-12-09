@@ -178,14 +178,14 @@ export default function DashboardPage() {
         async function fetchStats() {
             if (!user) return;
             try {
-                if (user.roleName === 'admin') {
-                    const statsRes = await fetch('/api/system-info?mode=full');
+                if (user.roleName === 'admin' || user.roleName === 'teacher') {
+                    const statsRes = await fetch('/api/dashboard/stats');
                     if (statsRes.ok) {
                         const statsData = await statsRes.json();
-                        setStats(statsData.app);
+                        setStats(statsData);
                     }
                 } else {
-                    setStats({ totalExams: '...', totalUsers: '...', totalQuestions: '...' });
+                    setStats({});
                 }
             } catch (error) {
                 console.error('Fetch stats failed:', error);
@@ -289,7 +289,13 @@ export default function DashboardPage() {
             </div>
 
             {/* Statistik */}
-            <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+            <div className={`grid gap-3 ${
+                user.roleName === 'admin'
+                    ? 'grid-cols-2 lg:grid-cols-4'
+                    : user.roleName === 'teacher'
+                        ? 'grid-cols-1 sm:grid-cols-3'
+                        : 'grid-cols-1 sm:grid-cols-2 lg:grid-cols-4'
+            }`}>
                 {!isStudent && (
                     <>
                         <StatCard
@@ -298,12 +304,14 @@ export default function DashboardPage() {
                             icon={<Copy size={13} />}
                             tone="indigo"
                         />
-                        <StatCard
-                            title={t('dash_stat_users')}
-                            value={stats?.totalUsers ?? 0}
-                            icon={<Users size={13} />}
-                            tone="sky"
-                        />
+                        {user.roleName === 'admin' && (
+                            <StatCard
+                                title={t('dash_stat_users')}
+                                value={stats?.totalUsers ?? 0}
+                                icon={<Users size={13} />}
+                                tone="sky"
+                            />
+                        )}
                         <StatCard
                             title={t('dash_stat_questions')}
                             value={stats?.totalQuestions ?? 0}

@@ -77,6 +77,8 @@ export async function recalculateAttemptScore(attemptId) {
         ? earnedPoints
         : (maxPoints > 0 ? (earnedPoints / maxPoints) * 100 : 0);
 
+    let backupGroupId = null;
+
     await transaction(async (txQuery) => {
         await upsertStudentAnswers(txQuery, {
             userId: attempt.user_id,
@@ -98,7 +100,7 @@ export async function previewRestore(attemptId) {
     await ensureRestoreBackupTable();
 
     const archived = await query({
-        query: 'SELECT user_id, exam_id, question_id, selected_option, archived_at FROM rhs_temporary_answer_archive WHERE attempt_id = ? ORDER BY question_id',
+        query: 'SELECT user_id, exam_id, question_id, selected_option, username, student_name, exam_name, class_name, archived_at FROM rhs_temporary_answer_archive WHERE attempt_id = ? ORDER BY question_id',
         values: [attemptId]
     });
 
@@ -146,9 +148,34 @@ export async function previewRestore(attemptId) {
     const examExists = archived.length > 0
         ? !!await query({ query: 'SELECT id FROM rhs_exams WHERE id = ?', values: [meta.exam_id], one: true })
         : false;
+    const userExists = archived.length > 0
+        ? !!await query({ query: 'SELECT id FROM rhs_users WHERE id = ?', values: [meta.user_id], one: true })
+        : false;
     const attempt = archived.length > 0
         ? await query({ query: 'SELECT id, status, score FROM rhs_exam_attempts WHERE id = ?', values: [attemptId], one: true })
         : null;
+    const otherAttempts = (archived.length > 0 && userExists && examExists)
+        ? await query({
+            query: `SELECT id, status, score, start_time, end_time
+                    FROM rhs_exam_attempts
+                    WHERE user_id = ? AND exam_id = ? AND id != ?
+                    ORDER BY id DESC`,
+            values: [meta.user_id, meta.exam_id, attemptId]
+        })
+        : [];
+
+    let missingQuestionsCount = 0;
+    if (examExists && archived.length > 0) {
+        const qIds = archived.map(a => Number(a.question_id)).filter(Boolean);
+        if (qIds.length > 0) {
+            const validQs = await query({
+                query: `SELECT id FROM rhs_exam_questions WHERE exam_id = ? AND id IN (${qIds.map(() => '?').join(',')})`,
+                values: [meta.exam_id, ...qIds]
+            });
+            const validQSet = new Set(validQs.map(q => Number(q.id)));
+            missingQuestionsCount = qIds.filter(id => !validQSet.has(id)).length;
+        }
+    }
 
     return {
         attemptId: Number(attemptId),
@@ -160,6 +187,9 @@ export async function previewRestore(attemptId) {
         className: meta.class_name ?? null,
         attemptExists: !!attempt,
         examExists,
+        userExists,
+        otherAttempts,
+        missingQuestionsCount,
         status: attempt ? attempt.status : null,
         score: attempt ? attempt.score : null,
         archivedCount: archived.length,
@@ -173,7 +203,7 @@ export async function previewRestore(attemptId) {
  * Pulihkan jawaban dari arsip ke percobaan siswa.
  * Otomatis membuat attempt baru bila attempt aslinya sudah dihapus.
  */
-export async function restoreArchivedAnswers({ attemptId, mode = 'rescore', adminUsername = null }) {
+export async function restoreArchivedAnswers({ attemptId, mode = 'rescore', adminUsername = null, targetAttemptId: overrideAttemptId = null }) {
     if (!RESTORE_MODES.includes(mode)) {
         throw new Error(`Mode pemulihan tidak dikenal: ${mode}`);
     }
@@ -193,34 +223,63 @@ export async function restoreArchivedAnswers({ attemptId, mode = 'rescore', admi
     const archivedUserId = Number(archivedRows[0].user_id);
     const archivedExamId = Number(archivedRows[0].exam_id);
 
-    const answersMap = {};
-    archivedRows.forEach(a => { answersMap[String(a.question_id)] = a.selected_option; });
-
-    // Penilaian memakai logika yang sama dengan submit
-    const { maxPoints, earnedPoints, rows } = await gradeAnswers(archivedExamId, answersMap);
     const examRow = await query({
         query: 'SELECT id, scoring_mode FROM rhs_exams WHERE id = ?',
         values: [archivedExamId],
         one: true
     });
+    if (!examRow) {
+        throw new Error('Ujian sudah dihapus. Pulihkan ujian terlebih dahulu sebelum memulihkan jawaban.');
+    }
+
+    const answersMap = {};
+    archivedRows.forEach(a => { answersMap[String(a.question_id)] = a.selected_option; });
+
+    // Penilaian memakai logika yang sama dengan submit
+    const { maxPoints, earnedPoints, rows } = await gradeAnswers(archivedExamId, answersMap);
+    if (rows.length === 0) {
+        throw new Error('Semua soal pada arsip ini sudah tidak ada di ujian saat ini.');
+    }
     const finalScore = (examRow?.scoring_mode === 'raw')
         ? earnedPoints
         : (maxPoints > 0 ? (earnedPoints / maxPoints) * 100 : 0);
 
-    // Apakah attempt aslinya masih ada?
-    const existing = await query({
+    // Apakah attempt aslinya masih ada? (Atau admin memilih menimpa attempt lain milik siswa & ujian yang sama)
+    let existing = await query({
         query: 'SELECT id, user_id, exam_id, status, score FROM rhs_exam_attempts WHERE id = ?',
         values: [attemptId],
         one: true
     });
-    const recreated = !existing;
+    let overwrittenOtherAttempt = false;
 
-    if (recreated && !examRow) {
-        throw new Error('Ujian sudah dihapus, jawaban tidak dapat dipulihkan. Arsip tetap tersedia sebagai bukti.');
+    if (!existing && overrideAttemptId) {
+        const overrideRow = await query({
+            query: 'SELECT id, user_id, exam_id, status, score FROM rhs_exam_attempts WHERE id = ? AND user_id = ? AND exam_id = ?',
+            values: [overrideAttemptId, archivedUserId, archivedExamId],
+            one: true
+        });
+        if (!overrideRow) {
+            throw new Error(`Attempt target #${overrideAttemptId} tidak ditemukan atau bukan milik siswa & ujian yang sama.`);
+        }
+        existing = overrideRow;
+        overwrittenOtherAttempt = true;
+    }
+
+    const recreated = !existing;
+    let targetAttemptId = existing ? Number(existing.id) : Number(attemptId);
+
+    if (recreated) {
+        const userRow = await query({
+            query: 'SELECT id FROM rhs_users WHERE id = ?',
+            values: [archivedUserId],
+            one: true
+        });
+        if (!userRow) {
+            throw new Error('Akun siswa sudah dihapus, percobaan tidak dapat dibuat ulang.');
+        }
     }
 
     let backupGroupId = null;
-    let targetAttemptId = Number(attemptId);
 
     await transaction(async (txQuery) => {
         // 0. Tandai awal grup pemulihan (dipakai undo untuk menentukan batas batch)
@@ -230,7 +289,7 @@ export async function restoreArchivedAnswers({ attemptId, mode = 'rescore', admi
                      is_correct, score_earned, restored_by, restore_mode, is_undone)
                     VALUES (?, ?, ?, ?, NULL, 0, 0, ?, ?, 0)`,
             values: [
-                recreated ? 0 : attemptId, archivedUserId, archivedExamId,
+                recreated ? 0 : targetAttemptId, archivedUserId, archivedExamId,
                 RECREATE_MARKER_QUESTION, adminUsername,
                 recreated ? `recreate_${mode}` : mode
             ]
@@ -262,7 +321,7 @@ export async function restoreArchivedAnswers({ attemptId, mode = 'rescore', admi
             // 1. Cadangkan jawaban saat ini (biar bisa di-undo)
             const current = await txQuery({
                 query: 'SELECT question_id, selected_option, is_correct, score_earned FROM rhs_student_answer WHERE attempt_id = ?',
-                values: [attemptId]
+                values: [targetAttemptId]
             });
 
             if (current.length > 0) {
@@ -270,7 +329,7 @@ export async function restoreArchivedAnswers({ attemptId, mode = 'rescore', admi
                 const values = [];
                 current.forEach(c => {
                     values.push(
-                        attemptId, existing.user_id, existing.exam_id, c.question_id,
+                        targetAttemptId, existing.user_id, existing.exam_id, c.question_id,
                         c.selected_option, c.is_correct, c.score_earned,
                         adminUsername, mode
                     );
@@ -339,14 +398,117 @@ export async function restoreArchivedAnswers({ attemptId, mode = 'rescore', admi
 
     return {
         attemptId: Number(attemptId),
+        targetAttemptId,
         newAttemptId: recreated ? targetAttemptId : null,
         recreated,
+        overwrittenOtherAttempt,
         mode,
         restored: rows.length,
         score: finalScore,
         previousScore: recreated ? null : (existing.score ?? null),
         backupId: backupGroupId,
         status: mode === 'reopen' ? 'in_progress' : 'completed'
+    };
+}
+
+/**
+ * Pulihkan semua attempt di arsip untuk satu ujian sekaligus (saat ujian masih ada).
+ * conflictStrategy:
+ *  - 'create_new'           : jika attempt asli hilang, buat attempt baru walau siswa punya attempt lain
+ *  - 'overwrite_latest'     : jika attempt asli hilang & siswa punya attempt lain, timpa attempt terbaru
+ *  - 'skip_if_other_attempt': jika attempt asli hilang & siswa punya attempt lain, lewati
+ */
+export async function restoreExamArchivedAnswers({
+    examId,
+    mode = 'rescore',
+    conflictStrategy = 'skip_if_other_attempt',
+    adminUsername = null
+}) {
+    if (!RESTORE_MODES.includes(mode)) {
+        throw new Error(`Mode pemulihan tidak dikenal: ${mode}`);
+    }
+
+    const examRow = await query({
+        query: 'SELECT id, exam_name FROM rhs_exams WHERE id = ?',
+        values: [examId],
+        one: true
+    });
+    if (!examRow) {
+        throw new Error('Ujian tidak ditemukan. Pulihkan ujian terlebih dahulu.');
+    }
+
+    const attempts = await query({
+        query: `SELECT attempt_id, MAX(user_id) AS user_id, MAX(student_name) AS student_name, MAX(username) AS username
+                FROM rhs_temporary_answer_archive
+                WHERE exam_id = ?
+                GROUP BY attempt_id
+                ORDER BY attempt_id ASC`,
+        values: [examId]
+    });
+
+    let restoredCount = 0;
+    let recreatedCount = 0;
+    let overwrittenCount = 0;
+    let skippedCount = 0;
+    const errors = [];
+
+    for (const att of attempts) {
+        const aid = Number(att.attempt_id);
+        const uid = Number(att.user_id);
+        try {
+            const existing = await query({
+                query: 'SELECT id FROM rhs_exam_attempts WHERE id = ?',
+                values: [aid],
+                one: true
+            });
+
+            let overrideAttemptId = null;
+            if (!existing) {
+                const other = await query({
+                    query: 'SELECT id FROM rhs_exam_attempts WHERE user_id = ? AND exam_id = ? ORDER BY id DESC LIMIT 1',
+                    values: [uid, examId],
+                    one: true
+                });
+                if (other) {
+                    if (conflictStrategy === 'skip_if_other_attempt') {
+                        skippedCount++;
+                        continue;
+                    }
+                    if (conflictStrategy === 'overwrite_latest') {
+                        overrideAttemptId = other.id;
+                    }
+                }
+            }
+
+            const res = await restoreArchivedAnswers({
+                attemptId: aid,
+                mode,
+                adminUsername,
+                targetAttemptId: overrideAttemptId
+            });
+
+            if (res.recreated) recreatedCount++;
+            else if (res.overwrittenOtherAttempt) overwrittenCount++;
+            else restoredCount++;
+        } catch (err) {
+            skippedCount++;
+            errors.push({
+                attemptId: aid,
+                student: att.student_name || att.username || `#${uid}`,
+                reason: err.message
+            });
+        }
+    }
+
+    return {
+        examId: Number(examId),
+        examName: examRow.exam_name,
+        total: attempts.length,
+        restoredCount,
+        recreatedCount,
+        overwrittenCount,
+        skippedCount,
+        errors
     };
 }
 
@@ -387,6 +549,8 @@ export async function undoRestore({ attemptId, adminUsername = null }) {
     if (!attempt && !isRecreate) throw new Error('Percobaan tidak ditemukan');
 
     let scoreAfter = null;
+
+    let backupGroupId = null;
 
     await transaction(async (txQuery) => {
         if (isRecreate) {

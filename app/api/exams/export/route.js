@@ -4,6 +4,7 @@ import { cookies } from 'next/headers';
 import { sessionOptions } from '@/app/lib/session';
 import { query } from '@/app/lib/db';
 import { formatDateTime as formatDateTimeIn, DEFAULT_TIMEZONE } from '@/app/lib/timezone';
+import { logFromRequest } from '@/app/lib/logger';
 import * as XLSX from 'xlsx';
 
 async function getSession() {
@@ -179,6 +180,14 @@ export async function GET(request) {
         const buf = XLSX.write(workbook, { type: "buffer", bookType: "xlsx" });
 
         // 8. Return Response
+        logFromRequest(request, session, 'EXAM_EXPORT_RESULTS', 'info', {
+            examId,
+            examName,
+            classFilter: classIdFilter || 'all',
+            attemptMode,
+            exportedRows: excelData.length
+        });
+
         const safeFilename = `${examName}_${subjectName}_Results.xlsx`.replace(/[\\/:*?"<>|]/g, '_');
         return new NextResponse(buf, {
             status: 200,

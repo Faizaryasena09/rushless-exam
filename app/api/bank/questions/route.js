@@ -5,6 +5,7 @@ import { sessionOptions } from '@/app/lib/session';
 import { query } from '@/app/lib/db';
 import { validateUserSession } from '@/app/lib/auth';
 import { MATRIX_TYPE, normalizeMatrixItems } from '@/app/lib/matrix';
+import { logFromRequest } from '@/app/lib/logger';
 
 async function getSession(request) {
   const cookieStore = await cookies();
@@ -79,6 +80,12 @@ export async function POST(request) {
       ]
     });
 
+    logFromRequest(request, session, 'BANK_QUESTION_CREATE', 'info', {
+      questionId: result.insertId,
+      folderId: folder_id,
+      questionType: question_type || 'multiple_choice'
+    });
+
     return NextResponse.json({ id: result.insertId, message: 'Question added to bank' }, { status: 201 });
   } catch (error) {
     console.error('Error creating bank question:', error);
@@ -148,6 +155,11 @@ export async function PUT(request) {
       ]
     });
 
+    logFromRequest(request, session, 'BANK_QUESTION_UPDATE', 'info', {
+      questionId: id,
+      folderId: folder_id
+    });
+
     return NextResponse.json({ message: 'Question updated successfully' });
   } catch (error) {
     console.error('Error updating bank question:', error);
@@ -195,6 +207,11 @@ export async function DELETE(request) {
     await query({
       query: `DELETE FROM rhs_question_bank WHERE id IN (${placeholders})`,
       values: ids
+    });
+
+    logFromRequest(request, session, 'BANK_QUESTION_DELETE', 'warn', {
+      questionIds: ids,
+      deletedCount: ids.length
     });
 
     return NextResponse.json({ message: `${ids.length} question(s) deleted successfully` });

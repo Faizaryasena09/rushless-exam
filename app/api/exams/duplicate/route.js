@@ -5,6 +5,7 @@ import { sessionOptions } from '@/app/lib/session';
 import { query, transaction } from '@/app/lib/db';
 import redis, { isRedisReady } from '@/app/lib/redis';
 import { invalidateExamCache } from '@/app/lib/exams';
+import { logFromRequest } from '@/app/lib/logger';
 
 async function getSession(request) {
     const cookieStore = await cookies();
@@ -155,6 +156,11 @@ export async function POST(request) {
         // 6. Invalidate Redis Cache
         await invalidateExamCache(examId);
         await invalidateExamCache(null); // Also clear lists for the new exam
+
+        logFromRequest(request, session, 'EXAM_DUPLICATE', 'info', {
+            sourceExamId: examId,
+            newExamId
+        });
 
         return NextResponse.json({ message: 'Exam duplicated successfully', newExamId: newExamId });
 

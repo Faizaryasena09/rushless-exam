@@ -5,6 +5,7 @@ import { sessionOptions } from '@/app/lib/session';
 import { query } from '@/app/lib/db';
 import redis, { isRedisReady } from '@/app/lib/redis';
 import { recalculateExamScores, invalidateExamCache } from '@/app/lib/exams';
+import { logFromRequest } from '@/app/lib/logger';
 
 // PATCH handler to reorder questions
 export async function PATCH(request) {
@@ -46,6 +47,10 @@ export async function PATCH(request) {
                 await recalculateExamScores(examId);
             }
         }
+
+        logFromRequest(request, session, 'QUESTION_REORDER', 'info', {
+            count: orderedIds.length
+        });
 
         return NextResponse.json({ message: 'Questions reordered successfully' });
     } catch (error) {

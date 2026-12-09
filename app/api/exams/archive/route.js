@@ -5,6 +5,7 @@ import { sessionOptions } from '@/app/lib/session';
 import { query, ensureArchiveSchema } from '@/app/lib/db';
 import { validateUserSession } from '@/app/lib/auth';
 import { invalidateExamCache } from '@/app/lib/exams';
+import { logFromRequest } from '@/app/lib/logger';
 
 async function getSession() {
   const cookieStore = await cookies();
@@ -41,6 +42,11 @@ export async function PATCH(request) {
     });
 
     await invalidateExamCache(id);
+
+    logFromRequest(request, session, archived ? 'EXAM_ARCHIVE' : 'EXAM_UNARCHIVE', 'info', {
+      examId: id,
+      archived: !!archived
+    });
 
     return NextResponse.json({
       message: archived ? 'Ujian berhasil diarsipkan.' : 'Ujian berhasil dipulihkan.',

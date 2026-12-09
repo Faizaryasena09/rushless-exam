@@ -6,6 +6,7 @@ import { query } from '@/app/lib/db';
 import { seededShuffle } from '@/app/lib/utils';
 import { validateUserSession } from '@/app/lib/auth';
 import { recalculateExamScores, distributeExamPoints, invalidateExamCache, getExamQuestions } from '@/app/lib/exams';
+import { logFromRequest } from '@/app/lib/logger';
 import { MATRIX_TYPE, normalizeMatrixItems } from '@/app/lib/matrix';
 import redis, { isRedisReady } from '@/app/lib/redis';
 
@@ -202,6 +203,12 @@ export async function POST(request) {
     // Invalidate Redis Cache
     await invalidateExamCache(examId);
 
+    logFromRequest(request, session, 'QUESTION_CREATE', 'info', {
+      examId,
+      questionId: result.insertId,
+      questionType: questionType || 'multiple_choice'
+    });
+
     return NextResponse.json({ message: 'Question added successfully', id: result.insertId }, { status: 201 });
   } catch (error) {
     return NextResponse.json({ message: 'Failed to add question', error: error.message }, { status: 500 });
@@ -252,6 +259,11 @@ export async function DELETE(request) {
       }
       await recalculateExamScores(examId);
     }
+
+    logFromRequest(request, session, 'QUESTION_DELETE', 'warn', {
+      questionId: id,
+      examId: qData[0]?.exam_id || null
+    });
 
     return NextResponse.json({ message: 'Question deleted successfully' });
   } catch (error) {
@@ -313,6 +325,12 @@ export async function PUT(request) {
       }
       await recalculateExamScores(examId);
     }
+
+    logFromRequest(request, session, 'QUESTION_UPDATE', 'info', {
+      questionId: id,
+      examId: qData[0]?.exam_id || null,
+      questionType: questionType || 'multiple_choice'
+    });
 
     return NextResponse.json({ message: 'Question updated successfully' });
   } catch (error) {

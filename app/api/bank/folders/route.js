@@ -4,6 +4,7 @@ import { cookies } from 'next/headers';
 import { sessionOptions } from '@/app/lib/session';
 import { query } from '@/app/lib/db';
 import { validateUserSession } from '@/app/lib/auth';
+import { logFromRequest } from '@/app/lib/logger';
 
 async function getSession(request) {
   const cookieStore = await cookies();
@@ -56,6 +57,12 @@ export async function POST(request) {
       values: [name.trim(), parent_id || null, session.user.id]
     });
 
+    logFromRequest(request, session, 'BANK_FOLDER_CREATE', 'info', {
+      folderId: result.insertId,
+      name: name.trim(),
+      parentId: parent_id || null
+    });
+
     return NextResponse.json({ id: result.insertId, name: name.trim(), parent_id: parent_id || null }, { status: 201 });
   } catch (error) {
     console.error('Error creating bank folder:', error);
@@ -90,6 +97,11 @@ export async function PUT(request) {
     await query({
       query: `UPDATE rhs_question_bank_folders SET name = ?, parent_id = ? WHERE id = ?`,
       values: [name.trim(), parent_id || null, id]
+    });
+
+    logFromRequest(request, session, 'BANK_FOLDER_UPDATE', 'info', {
+      folderId: id,
+      name: name.trim()
     });
 
     return NextResponse.json({ message: 'Folder updated successfully' });
@@ -128,6 +140,10 @@ export async function DELETE(request) {
     await query({
       query: `DELETE FROM rhs_question_bank_folders WHERE id = ?`,
       values: [id]
+    });
+
+    logFromRequest(request, session, 'BANK_FOLDER_DELETE', 'warn', {
+      folderId: id
     });
 
     return NextResponse.json({ message: 'Folder deleted successfully' });

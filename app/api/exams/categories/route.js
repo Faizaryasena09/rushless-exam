@@ -6,6 +6,7 @@ import { sessionOptions } from '@/app/lib/session';
 import { validateUserSession } from '@/app/lib/auth';
 import redis, { isRedisReady } from '@/app/lib/redis';
 import { invalidateExamCache, getCategoriesList } from '@/app/lib/exams';
+import { logFromRequest } from '@/app/lib/logger';
 
 export async function GET(request) {
   const cookieStore = await cookies();
@@ -49,6 +50,11 @@ export async function POST(request) {
 
     await invalidateExamCache(null);
 
+    logFromRequest(request, session, 'CATEGORY_CREATE', 'info', {
+      categoryId: result.insertId,
+      name: name.trim()
+    });
+
     return NextResponse.json({ id: result.insertId, name: name.trim() }, { status: 201 });
   } catch (error) {
     console.error('Error creating category:', error);
@@ -86,6 +92,11 @@ export async function PUT(request) {
     }
 
     await invalidateExamCache(null);
+
+    logFromRequest(request, session, 'CATEGORY_UPDATE', 'info', {
+      categoryId: id,
+      name: name.trim()
+    });
 
     return NextResponse.json({ message: 'Category updated successfully' }, { status: 200 });
   } catch (error) {
@@ -150,6 +161,10 @@ export async function PATCH(request) {
 
     await invalidateExamCache(null);
 
+    logFromRequest(request, session, 'CATEGORY_REORDER', 'info', {
+      count: orderedIds.length
+    });
+
     return NextResponse.json({ message: 'Reordered successfully' }, { status: 200 });
   } catch (error) {
     console.error('Error reordering categories:', error);
@@ -188,6 +203,10 @@ export async function DELETE(request) {
     }
 
     await invalidateExamCache(null);
+
+    logFromRequest(request, session, 'CATEGORY_DELETE', 'warn', {
+      categoryId: id
+    });
 
     return NextResponse.json({ message: 'Category deleted successfully' }, { status: 200 });
   } catch (error) {

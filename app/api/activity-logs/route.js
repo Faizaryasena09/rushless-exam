@@ -7,6 +7,7 @@ import { ensureActivityLogsSchema } from '@/app/lib/activity-log-schema';
 import { logSystemError } from '@/app/lib/logger';
 
 const VALID_LEVELS = ['info', 'warn', 'error'];
+const VALID_ROLES = ['admin', 'teacher', 'student'];
 
 function buildFilters(searchParams) {
     const conditions = [];
@@ -14,43 +15,49 @@ function buildFilters(searchParams) {
 
     const level = searchParams.get('level') || '';
     if (VALID_LEVELS.includes(level)) {
-        conditions.push('level = ?');
+        conditions.push('l.level = ?');
         values.push(level);
+    }
+
+    const role = searchParams.get('role') || '';
+    if (VALID_ROLES.includes(role)) {
+        conditions.push('u.role = ?');
+        values.push(role);
     }
 
     const action = searchParams.get('action') || '';
     if (action) {
-        conditions.push('action = ?');
+        conditions.push('l.action = ?');
         values.push(action);
     }
 
     const userId = searchParams.get('user_id') || '';
     if (userId && /^\d+$/.test(userId)) {
-        conditions.push('user_id = ?');
+        conditions.push('l.user_id = ?');
         values.push(Number(userId));
     }
 
     const from = searchParams.get('from') || '';
     if (from) {
-        conditions.push('created_at >= ?');
+        conditions.push('l.created_at >= ?');
         values.push(from);
     }
 
     const to = searchParams.get('to') || '';
     if (to) {
-        conditions.push('created_at <= ?');
+        conditions.push('l.created_at <= ?');
         values.push(to.length <= 10 ? `${to} 23:59:59` : to);
     }
 
     const search = (searchParams.get('search') || '').trim();
     if (search) {
         conditions.push(`(
-            username LIKE ? OR action LIKE ? OR ip_address LIKE ? OR details LIKE ?
-            OR path LIKE ? OR method LIKE ? OR request_id LIKE ? OR error_name LIKE ?
-            OR user_agent LIKE ? OR stack_trace LIKE ?
+            l.username LIKE ? OR l.action LIKE ? OR l.ip_address LIKE ? OR l.details LIKE ?
+            OR l.path LIKE ? OR l.method LIKE ? OR l.request_id LIKE ? OR l.error_name LIKE ?
+            OR l.user_agent LIKE ? OR l.stack_trace LIKE ? OR u.role LIKE ?
         )`);
         const wild = `%${search}%`;
-        values.push(wild, wild, wild, wild, wild, wild, wild, wild, wild, wild);
+        values.push(wild, wild, wild, wild, wild, wild, wild, wild, wild, wild, wild);
     }
 
     return {
@@ -61,7 +68,7 @@ function buildFilters(searchParams) {
 
 function toCsv(logs) {
     const headers = [
-        'id', 'created_at', 'level', 'action', 'user_id', 'username',
+        'id', 'created_at', 'level', 'action', 'user_id', 'username', 'user_role',
         'ip_address', 'method', 'path', 'status_code', 'request_id',
         'duration_ms', 'user_agent', 'error_name', 'details'
     ];
@@ -94,13 +101,13 @@ export async function GET(request) {
         const format = (searchParams.get('format') || '').toLowerCase();
         const { whereClause, values } = buildFilters(searchParams);
 
-        const columns = `id, user_id, username, ip_address, action, level, details,
-            request_id, method, path, status_code, user_agent, error_name, stack_trace, duration_ms, created_at`;
+        const columns = `l.id, l.user_id, l.username, u.role AS user_role, l.ip_address, l.action, l.level, l.details,
+            l.request_id, l.method, l.path, l.status_code, l.user_agent, l.error_name, l.stack_trace, l.duration_ms, l.created_at`;
 
         // Ekspor CSV (mengikuti filter yang aktif)
         if (format === 'csv') {
             const rows = await query({
-                query: `SELECT ${columns} FROM rhs_activity_logs ${whereClause} ORDER BY created_at DESC LIMIT 10000`,
+                query: `SELECT ${columns} FROM rhs_activity_logs l LEFT JOIN rhs_users u ON u.id = l.user_id ${whereClause} ORDER BY l.created_at DESC LIMIT 10000`,
                 values
             });
             const csv = toCsv(rows);
@@ -115,14 +122,14 @@ export async function GET(request) {
         const offset = (page - 1) * limit;
 
         const [countResult, logs, levelCounts, actionList] = await Promise.all([
-            query({ query: `SELECT COUNT(*) as total FROM rhs_activity_logs ${whereClause}`, values }),
+            query({ query: `SELECT COUNT(*) as total FROM rhs_activity_logs l LEFT JOIN rhs_users u ON u.id = l.user_id ${whereClause}`, values }),
             // LIMIT/OFFSET di-inline agar tipe prepared statement tidak bermasalah
             query({
-                query: `SELECT ${columns} FROM rhs_activity_logs ${whereClause} ORDER BY created_at DESC LIMIT ${limit} OFFSET ${offset}`,
+                query: `SELECT ${columns} FROM rhs_activity_logs l LEFT JOIN rhs_users u ON u.id = l.user_id ${whereClause} ORDER BY l.created_at DESC LIMIT ${limit} OFFSET ${offset}`,
                 values
             }),
             query({
-                query: `SELECT level, COUNT(*) as total FROM rhs_activity_logs ${whereClause} GROUP BY level`,
+                query: `SELECT l.level, COUNT(*) as total FROM rhs_activity_logs l LEFT JOIN rhs_users u ON u.id = l.user_id ${whereClause} GROUP BY l.level`,
                 values
             }),
             query({ query: 'SELECT DISTINCT action FROM rhs_activity_logs ORDER BY action ASC LIMIT 500' })

@@ -6,6 +6,7 @@ import { sessionOptions } from '@/app/lib/session';
 import { validateUserSession } from '@/app/lib/auth';
 import redis, { isRedisReady } from '@/app/lib/redis';
 import { invalidateExamCache } from '@/app/lib/exams';
+import { logFromRequest } from '@/app/lib/logger';
 
 export async function PUT(request) {
   // 1. Check for active session and admin/teacher role
@@ -34,6 +35,11 @@ export async function PUT(request) {
 
     // Invalidate Redis Cache
     await invalidateExamCache(examId);
+
+    logFromRequest(request, session, 'EXAM_TOGGLE_VISIBILITY', 'info', {
+      examId,
+      isHidden: !!isHidden
+    });
 
     return NextResponse.json({ message: 'Exam visibility updated successfully' }, { status: 200 });
   } catch (error) {

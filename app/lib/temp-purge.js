@@ -1,5 +1,6 @@
 import { query } from './db';
 import { ensureArchiveTable } from './temp-archive';
+import { ensureDeletedExamArchiveTable } from './exam-archive';
 
 /**
  * PEMBERSIHAN ARSIP JAWABAN
@@ -23,6 +24,7 @@ const DELETE_CHUNK = 1000;
  */
 export async function purgeExpiredTempAnswers(retentionDays = TEMP_RETENTION_DAYS, dryRun = false) {
     await ensureArchiveTable();
+    await ensureDeletedExamArchiveTable();
 
     try {
         if (dryRun) {
@@ -31,7 +33,19 @@ export async function purgeExpiredTempAnswers(retentionDays = TEMP_RETENTION_DAY
                         WHERE archived_at < DATE_SUB(NOW(), INTERVAL ? DAY)`,
                 values: [retentionDays]
             });
-            return { deleted: 0, wouldDelete: rows[0].c, retentionDays, dryRun: true };
+            const examRows = await query({
+                query: `SELECT COUNT(*) AS c FROM rhs_deleted_exams_archive
+                        WHERE deleted_at < DATE_SUB(NOW(), INTERVAL ? DAY)`,
+                values: [retentionDays]
+            });
+            return {
+                deleted: 0,
+                wouldDelete: Number(rows[0].c) + Number(examRows[0].c),
+                wouldDeleteAnswers: Number(rows[0].c),
+                wouldDeleteExams: Number(examRows[0].c),
+                retentionDays,
+                dryRun: true
+            };
         }
 
         let deleted = 0;
@@ -53,13 +67,20 @@ export async function purgeExpiredTempAnswers(retentionDays = TEMP_RETENTION_DAY
             }
         }
 
+        const examPurgeRes = await query({
+            query: `DELETE FROM rhs_deleted_exams_archive
+                    WHERE deleted_at < DATE_SUB(NOW(), INTERVAL ? DAY)`,
+            values: [retentionDays]
+        });
+        const deletedExams = examPurgeRes?.affectedRows || 0;
+
         const remaining = await query({
             query: 'SELECT COUNT(*) AS c FROM rhs_temporary_answer_archive',
             values: []
         });
 
-        console.log(`[TempPurge] Selesai: ${deleted} baris arsip (> ${retentionDays} hari) dihapus, sisa ${remaining[0].c}`);
-        return { deleted, remaining: remaining[0].c, retentionDays, dryRun: false };
+        console.log(`[TempPurge] Selesai: ${deleted} baris arsip & ${deletedExams} arsip ujian (> ${retentionDays} hari) dihapus, sisa ${remaining[0].c}`);
+        return { deleted: deleted + deletedExams, deletedAnswers: deleted, deletedExams, remaining: remaining[0].c, retentionDays, dryRun: false };
     } catch (err) {
         console.error('[TempPurge] Gagal membersihkan arsip:', err.message);
         return { deleted: 0, remaining: null, retentionDays, error: err.message };

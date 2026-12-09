@@ -5,6 +5,7 @@ import { sessionOptions } from '@/app/lib/session';
 import { query } from '@/app/lib/db';
 import redis, { isRedisReady } from '@/app/lib/redis';
 import { recalculateExamScores, invalidateExamCache } from '@/app/lib/exams';
+import { logFromRequest } from '@/app/lib/logger';
 
 // DELETE handler to remove ALL questions for an exam
 export async function DELETE(request) {
@@ -28,6 +29,11 @@ export async function DELETE(request) {
         await invalidateExamCache(examId);
 
         await recalculateExamScores(examId);
+
+        logFromRequest(request, session, 'QUESTION_DELETE_ALL', 'warn', {
+            examId,
+            deletedCount: result.affectedRows
+        });
 
         return NextResponse.json({ message: `Successfully deleted ${result.affectedRows} questions.` });
     } catch (error) {

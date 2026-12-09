@@ -4,6 +4,7 @@ import { cookies } from 'next/headers';
 import { sessionOptions } from '@/app/lib/session';
 import { recalculateExamScores, invalidateExamCache } from '@/app/lib/exams';
 import { validateUserSession } from '@/app/lib/auth';
+import { logFromRequest } from '@/app/lib/logger';
 
 async function getSession() {
     const cookieStore = await cookies();
@@ -26,6 +27,8 @@ export async function POST(request) {
 
         await recalculateExamScores(examId);
         await invalidateExamCache(examId);
+
+        logFromRequest(request, session, 'EXAM_RECALCULATE', 'warn', { examId });
 
         return NextResponse.json({ message: 'All scores have been recalculated successfully.' });
     } catch (error) {

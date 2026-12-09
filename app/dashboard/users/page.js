@@ -442,7 +442,7 @@ const ManageUsersPage = () => {
     const guideRows = [
       { kolom: 'username', keterangan: 'WAJIB. Dipakai untuk login. Tanpa spasi dan harus unik.' },
       { kolom: 'name', keterangan: 'WAJIB. Nama lengkap pengguna.' },
-      { kolom: 'password', keterangan: 'WAJIB. Minimal 6 karakter.' },
+      { kolom: 'password', keterangan: 'WAJIB. Password akun untuk login.' },
       { kolom: 'role', keterangan: 'WAJIB. Isi student / teacher / admin (huruf kecil).' },
       { kolom: 'class_name', keterangan: 'WAJIB untuk role student. Kalau kelasnya belum ada di sistem, kelas akan dibuat otomatis.' }
     ];

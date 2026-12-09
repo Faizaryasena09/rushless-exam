@@ -4,6 +4,7 @@ import { cookies } from 'next/headers';
 import { sessionOptions } from '@/app/lib/session';
 import { distributeExamPoints, recalculateExamScores, invalidateExamCache } from '@/app/lib/exams';
 import { validateUserSession } from '@/app/lib/auth';
+import { logFromRequest } from '@/app/lib/logger';
 import redis, { isRedisReady } from '@/app/lib/redis';
 
 async function getSession() {
@@ -31,6 +32,8 @@ export async function POST(request) {
         await invalidateExamCache(examId);
 
         await recalculateExamScores(examId);
+
+        logFromRequest(request, session, 'QUESTION_NORMALIZE_POINTS', 'info', { examId });
 
         return NextResponse.json({ message: 'Points distributed and scores recalculated successfully.' });
     } catch (error) {

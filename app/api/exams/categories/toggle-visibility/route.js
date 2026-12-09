@@ -6,6 +6,7 @@ import { sessionOptions } from '@/app/lib/session';
 import { validateUserSession } from '@/app/lib/auth';
 import redis, { isRedisReady } from '@/app/lib/redis';
 import { invalidateExamCache } from '@/app/lib/exams';
+import { logFromRequest } from '@/app/lib/logger';
 
 export async function PUT(request) {
   const cookieStore = await cookies();
@@ -59,6 +60,12 @@ export async function PUT(request) {
 
     // Invalidate Redis Cache for exam lists
     await invalidateExamCache(null);
+
+    logFromRequest(request, session, 'CATEGORY_TOGGLE_VISIBILITY', 'info', {
+      categoryId,
+      isHidden,
+      isAdminHidden
+    });
 
     return NextResponse.json({ message: 'Category visibility updated successfully' }, { status: 200 });
   } catch (error) {

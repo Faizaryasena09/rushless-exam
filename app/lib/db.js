@@ -626,6 +626,32 @@ export async function setupDatabase() {
         `);
     console.log('Table "rhs_answer_restore_backup" created or already exists.');
 
+    // Arsip ujian terhapus (tanpa FK agar bisa memulihkan ujian + soal + nilai).
+    await connection.query(`
+            CREATE TABLE IF NOT EXISTS rhs_deleted_exams_archive (
+              id INT AUTO_INCREMENT PRIMARY KEY,
+              original_exam_id INT NOT NULL,
+              exam_name VARCHAR(255) NOT NULL,
+              subject_name VARCHAR(255) NULL,
+              exam_data LONGTEXT NOT NULL,
+              settings_data LONGTEXT NULL,
+              classes_data LONGTEXT NULL,
+              questions_data LONGTEXT NOT NULL,
+              attempts_data LONGTEXT NOT NULL,
+              student_answers_data LONGTEXT NOT NULL,
+              question_count INT NOT NULL DEFAULT 0,
+              attempt_count INT NOT NULL DEFAULT 0,
+              deleted_by VARCHAR(255) NULL,
+              deleted_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+              restored_exam_id INT NULL DEFAULT NULL,
+              restored_at DATETIME NULL DEFAULT NULL,
+              restored_by VARCHAR(255) NULL DEFAULT NULL,
+              INDEX idx_original_exam (original_exam_id),
+              INDEX idx_deleted_at (deleted_at)
+            ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
+        `);
+    console.log('Table "rhs_deleted_exams_archive" created or already exists.');
+
     // Create the 'rhs_launch_tokens' table for ExamSafer handoff
     await connection.query(`
             CREATE TABLE IF NOT EXISTS rhs_launch_tokens (

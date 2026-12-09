@@ -100,8 +100,7 @@ const UserModal = ({ user, onClose, onSave }) => {
   const validate = () => {
     if (!username.trim()) return 'Username wajib diisi.';
     if (!name.trim()) return 'Nama lengkap wajib diisi.';
-    if (!isEdit && password.length < 6) return 'Password minimal 6 karakter.';
-    if (isEdit && password && password.length < 6) return 'Password baru minimal 6 karakter.';
+    if (!isEdit && !password) return 'Password wajib diisi.';
     if (role === 'student' && !classId) return 'Siswa wajib assigned ke sebuah kelas.';
     return '';
   };
@@ -206,7 +205,7 @@ const UserModal = ({ user, onClose, onSave }) => {
           <Field
             label={isEdit ? 'Password Baru (opsional)' : 'Password'}
             htmlFor="userPassword"
-            hint={isEdit ? 'Kosongkan bila tidak ingin mengganti password.' : 'Minimal 6 karakter.'}
+            hint={isEdit ? 'Kosongkan bila tidak ingin mengganti password.' : 'Wajib diisi untuk akun baru.'}
           >
             <div className="relative">
               <input
@@ -214,7 +213,7 @@ const UserModal = ({ user, onClose, onSave }) => {
                 type={showPassword ? 'text' : 'password'}
                 value={password}
                 onChange={setField('password')}
-                placeholder={isEdit ? 'Kosongkan jika tidak ingin ganti' : 'Minimal 6 karakter'}
+                placeholder={isEdit ? 'Kosongkan jika tidak ingin ganti' : 'Masukkan password'}
                 autoComplete="new-password"
                 className={`${inputCls} pr-10`}
               />

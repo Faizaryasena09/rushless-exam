@@ -5,6 +5,7 @@ import { sessionOptions } from '@/app/lib/session';
 import { query, transaction, ensureArchiveSchema } from '@/app/lib/db';
 import { validateUserSession } from '@/app/lib/auth';
 import { invalidateExamCache } from '@/app/lib/exams';
+import { logFromRequest } from '@/app/lib/logger';
 
 async function getSession() {
   const cookieStore = await cookies();
@@ -63,6 +64,11 @@ export async function PATCH(request) {
 
     // 3. Bersihkan cache list ujian agar perubahan langsung tampil
     await invalidateExamCache(null);
+
+    logFromRequest(request, session, archived ? 'CATEGORY_ARCHIVE' : 'CATEGORY_UNARCHIVE', 'info', {
+      categoryId: id,
+      archived: !!archived
+    });
 
     return NextResponse.json({
       message: archived ? 'Kategori berhasil diarsipkan.' : 'Kategori berhasil dipulihkan.',

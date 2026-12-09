@@ -6,6 +6,7 @@ import { query, transaction } from '@/app/lib/db';
 import redis, { isRedisReady } from '@/app/lib/redis';
 import { recalculateExamScores, distributeExamPoints, getExamSettings, invalidateExamCache } from '@/app/lib/exams';
 import { publish } from '@/app/lib/redis-pubsub';
+import { logFromRequest } from '@/app/lib/logger';
 
 async function getSession(request) {
   const cookieStore = await cookies();
@@ -197,6 +198,18 @@ export async function POST(request) {
 
     // Notify active exam participants via SSE that settings changed
     publish('settings_updated', { examId });
+
+    logFromRequest(request, session, 'EXAM_SETTINGS_UPDATE', 'info', {
+      examId,
+      timerMode: finalTimerMode,
+      durationMinutes,
+      maxAttempts,
+      scoringMode,
+      requireToken,
+      requireSafeBrowser,
+      requireSeb,
+      requireGeschool
+    });
 
     return NextResponse.json({ message: 'Settings saved successfully' });
   } catch (error) {

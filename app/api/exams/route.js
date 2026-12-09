@@ -4,10 +4,11 @@ import { getIronSession } from 'iron-session';
 import { cookies } from 'next/headers';
 import { sessionOptions } from '@/app/lib/session';
 import { validateUserSession } from '@/app/lib/auth';
-import { unlink } from 'fs/promises';
-import path from 'path';
 import redis, { isRedisReady } from '@/app/lib/redis';
 import { invalidateExamCache, getExamsList } from '@/app/lib/exams';
+import { ensureDeletedExamArchiveTable, archiveExamBeforeDelete } from '@/app/lib/exam-archive';
+import { ensureArchiveTable } from '@/app/lib/temp-archive';
+import { logFromRequest } from '@/app/lib/logger';
 
 async function GET() {
   // Check for active session to protect the route
@@ -83,6 +84,12 @@ async function POST(request) {
     // Invalidate caches
     await invalidateExamCache(null);
 
+    logFromRequest(request, session, 'EXAM_CREATE', 'info', {
+      examId: newExamId,
+      exam_name,
+      subject_id: subject_id || null
+    });
+
     return NextResponse.json({ message: 'Exam created successfully', examId: newExamId }, { status: 201 });
   } catch (error) {
     return NextResponse.json({ message: 'Database error', error: error.message }, { status: 500 });
@@ -127,6 +134,12 @@ async function PUT(request) {
     // Invalidate caches
     await invalidateExamCache(id);
 
+    logFromRequest(request, session, 'EXAM_UPDATE', 'info', {
+      examId: id,
+      exam_name,
+      subject_id: subject_id || null
+    });
+
     return NextResponse.json({ message: 'Exam updated successfully' });
   } catch (error) {
     return NextResponse.json({ message: 'Database error', error: error.message }, { status: 500 });
@@ -149,29 +162,25 @@ async function DELETE(request) {
   }
 
   try {
-    // 1. Find images to delete
-    const questions = await query({
-      query: 'SELECT question_text FROM rhs_exam_questions WHERE exam_id = ?',
-      values: [id]
+    await ensureDeletedExamArchiveTable();
+    await ensureArchiveTable();
+
+    // 1. Arsipkan ujian + soal + attempt + nilai sebelum dihapus agar bisa di-restore
+    let archivedSnap = null;
+    await transaction(async (txQuery) => {
+      archivedSnap = await archiveExamBeforeDelete(txQuery, id, session.user.username);
+      await txQuery({ query: 'DELETE FROM rhs_exams WHERE id = ?', values: [id] });
     });
 
-    const imageRegex = /src="\/uploads\/questions\/([^"]+)"/g;
-    const filesToDelete = new Set();
-    questions.forEach(q => {
-      let match;
-      while ((match = imageRegex.exec(q.question_text)) !== null) filesToDelete.add(match[1]);
-    });
-
-    const publicDir = path.join(process.cwd(), 'public', 'uploads', 'questions');
-    await Promise.all(Array.from(filesToDelete).map(async (filename) => {
-      try { await unlink(path.join(publicDir, filename)); } catch (err) { }
-    }));
-
-    // 2. Delete exam from DB
-    await query({ query: 'DELETE FROM rhs_exams WHERE id = ?', values: [id] });
-
-    // 3. Invalidate caches
+    // 2. Invalidate caches (gambar soal tetap dipertahankan di disk selama masa retensi arsip)
     await invalidateExamCache(id);
+
+    logFromRequest(request, session, 'EXAM_DELETE', 'warn', {
+      examId: id,
+      examName: archivedSnap?.examName || null,
+      questions: archivedSnap?.questionCount ?? 0,
+      attempts: archivedSnap?.attemptCount ?? 0
+    });
 
     return NextResponse.json({ message: 'Exam deleted successfully' });
   } catch (error) {

@@ -11,6 +11,7 @@ import { sessionOptions } from '@/app/lib/session';
 import { recalculateExamScores, distributeExamPoints, invalidateExamCache } from '@/app/lib/exams';
 import redis, { isRedisReady } from '@/app/lib/redis';
 import { MATRIX_TYPE, MATRIX_SENTINEL } from '@/app/lib/matrix';
+import { logFromRequest } from '@/app/lib/logger';
 
 // Helper for ASYNC string replace
 async function replaceAsync(str, regex, asyncFn) {
@@ -345,6 +346,11 @@ export async function POST(request) {
         console.log('[UPLOAD] 10. Invalidating cache...');
         await invalidateExamCache(examId);
         console.log('[UPLOAD] ✅ Cache invalidated');
+
+        logFromRequest(request, session, 'QUESTION_IMPORT', 'info', {
+            examId,
+            importedCount: parsedQuestions.length
+        });
 
         console.log('[UPLOAD] ========== DONE ✅ | Imported', parsedQuestions.length, 'questions ==========\n');
         return NextResponse.json({ message: `Successfully imported ${parsedQuestions.length} questions.` });

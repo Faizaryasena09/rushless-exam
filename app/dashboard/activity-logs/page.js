@@ -71,6 +71,48 @@ const ACTION_LABELS = {
     EXAM_SUBMIT_MERGED: 'Jawaban digabung saat submit',
     REFRESH_ACTION: 'Refresh peserta',
     REFRESH_ALL_ACTION: 'Refresh semua peserta',
+    EXAM_CREATE: 'Ujian dibuat',
+    EXAM_UPDATE: 'Ujian diperbarui',
+    EXAM_DELETE: 'Ujian dihapus (diarsipkan)',
+    EXAM_RESTORE: 'Ujian & nilai dipulihkan',
+    EXAM_DUPLICATE: 'Ujian diduplikasi',
+    EXAM_ARCHIVE: 'Ujian diarsipkan',
+    EXAM_UNARCHIVE: 'Ujian dipulihkan dari arsip',
+    EXAM_TOGGLE_VISIBILITY: 'Visibilitas ujian diubah',
+    EXAM_MOVE_CATEGORY: 'Kategori ujian dipindah',
+    EXAM_RECALCULATE: 'Skor ujian dihitung ulang',
+    EXAM_EXPORT_RESULTS: 'Ekspor hasil ujian (Excel)',
+    EXAM_SETTINGS_UPDATE: 'Pengaturan ujian diubah',
+    CATEGORY_CREATE: 'Kategori dibuat',
+    CATEGORY_UPDATE: 'Kategori diperbarui',
+    CATEGORY_REORDER: 'Urutan kategori diubah',
+    CATEGORY_DELETE: 'Kategori dihapus',
+    CATEGORY_ARCHIVE: 'Kategori diarsipkan',
+    CATEGORY_UNARCHIVE: 'Kategori dipulihkan dari arsip',
+    CATEGORY_TOGGLE_VISIBILITY: 'Visibilitas kategori diubah',
+    QUESTION_CREATE: 'Soal ujian ditambahkan',
+    QUESTION_UPDATE: 'Soal ujian diperbarui',
+    QUESTION_DELETE: 'Soal ujian dihapus',
+    QUESTION_DELETE_ALL: 'Semua soal ujian dihapus',
+    QUESTION_REORDER: 'Urutan soal diubah',
+    QUESTION_NORMALIZE_POINTS: 'Bobot nilai soal dinormalisasi',
+    QUESTION_IMPORT: 'Soal diimpor ke ujian',
+    BANK_FOLDER_CREATE: 'Folder bank soal dibuat',
+    BANK_FOLDER_UPDATE: 'Folder bank soal diperbarui',
+    BANK_FOLDER_DELETE: 'Folder bank soal dihapus',
+    BANK_QUESTION_CREATE: 'Soal ditambahkan ke bank soal',
+    BANK_QUESTION_UPDATE: 'Soal bank diperbarui',
+    BANK_QUESTION_DELETE: 'Soal bank dihapus',
+    BANK_TRANSFER_TO_BANK: 'Soal ujian disimpan ke bank',
+    BANK_TRANSFER_TO_EXAM: 'Soal bank disalin ke ujian',
+    CONTROL_TOGGLE_LOCK: 'Kunci login siswa diubah',
+    CONTROL_RESET_EXAM: 'Ujian siswa direset',
+    CONTROL_DELETE_ATTEMPT: 'Attempt siswa dihapus',
+    CONTROL_ADD_TIME: 'Tambah waktu siswa',
+    CONTROL_ADD_TIME_BATCH: 'Tambah waktu massal',
+    CONTROL_FORCE_SUBMIT: 'Kumpul paksa siswa',
+    CONTROL_FORCE_SUBMIT_ALL: 'Kumpul paksa semua siswa',
+    CONTROL_UNLOCK_EXAM: 'Buka kunci pelanggaran ujian',
     ANSWER_RESTORE: 'Jawaban dipulihkan',
     ANSWER_RESTORE_RECREATE: 'Jawaban dipulihkan (attempt baru)',
     ANSWER_RESTORE_UNDO: 'Pemulihan jawaban dibatalkan',
@@ -130,6 +172,7 @@ export default function ActivityLogsPage() {
 
     // Filters
     const [level, setLevel] = useState('');
+    const [role, setRole] = useState('');
     const [action, setAction] = useState('');
     const [search, setSearch] = useState('');
     const [searchInput, setSearchInput] = useState('');
@@ -161,7 +204,7 @@ export default function ActivityLogsPage() {
 
     useEffect(() => { fetchHealth(); }, [fetchHealth]);
 
-    const hasFilters = !!(level || action || search || dateFrom || dateTo);
+    const hasFilters = !!(level || role || action || search || dateFrom || dateTo);
 
     const fetchLogs = useCallback(async (silent = false) => {
         if (!silent) setLoading(true);
@@ -170,6 +213,7 @@ export default function ActivityLogsPage() {
             params.set('page', page);
             params.set('limit', limit);
             if (level) params.set('level', level);
+            if (role) params.set('role', role);
             if (action) params.set('action', action);
             if (search) params.set('search', search);
             if (dateFrom) params.set('from', dateFrom);
@@ -193,7 +237,7 @@ export default function ActivityLogsPage() {
         } finally {
             if (!silent) setLoading(false);
         }
-    }, [page, limit, level, action, search, dateFrom, dateTo]);
+    }, [page, limit, level, role, action, search, dateFrom, dateTo]);
 
     useEffect(() => { fetchLogs(); }, [fetchLogs]);
 
@@ -227,6 +271,7 @@ export default function ActivityLogsPage() {
 
     const handleClearFilters = () => {
         setLevel('');
+        setRole('');
         setAction('');
         setSearch('');
         setSearchInput('');
@@ -381,7 +426,7 @@ export default function ActivityLogsPage() {
                     </button>
                 </form>
 
-                <div className="grid grid-cols-2 lg:grid-cols-4 gap-2">
+                <div className="grid grid-cols-2 lg:grid-cols-5 gap-2">
                     <select
                         value={level}
                         onChange={(e) => { setLevel(e.target.value); setPage(1); }}
@@ -391,6 +436,17 @@ export default function ActivityLogsPage() {
                         <option value="info">Info</option>
                         <option value="warn">Warning</option>
                         <option value="error">Error</option>
+                    </select>
+
+                    <select
+                        value={role}
+                        onChange={(e) => { setRole(e.target.value); setPage(1); }}
+                        className="px-3 py-2 text-xs rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-800/50 text-slate-700 dark:text-slate-200 focus:outline-none focus:border-indigo-400 dark:focus:border-indigo-600 focus:ring-4 focus:ring-indigo-500/20 transition-colors"
+                    >
+                        <option value="">Semua peran</option>
+                        <option value="teacher">Guru (Teacher)</option>
+                        <option value="admin">Admin</option>
+                        <option value="student">Siswa</option>
                     </select>
 
                     <select
@@ -537,7 +593,20 @@ export default function ActivityLogsPage() {
                                     <td className="px-4 py-3">
                                         {log.username ? (
                                             <>
-                                                <p className="text-xs font-semibold text-slate-700 dark:text-slate-200">{log.username}</p>
+                                                <div className="flex items-center gap-1.5 flex-wrap">
+                                                    <p className="text-xs font-semibold text-slate-700 dark:text-slate-200">{log.username}</p>
+                                                    {log.user_role && (
+                                                        <span className={`inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-bold uppercase ${
+                                                            log.user_role === 'teacher'
+                                                                ? 'bg-indigo-50 dark:bg-indigo-950/40 text-indigo-700 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-900/60'
+                                                                : log.user_role === 'admin'
+                                                                    ? 'bg-amber-50 dark:bg-amber-950/40 text-amber-700 dark:text-amber-300 border border-amber-200 dark:border-amber-900/60'
+                                                                    : 'bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-900/60'
+                                                        }`}>
+                                                            {log.user_role === 'teacher' ? 'Guru' : log.user_role}
+                                                        </span>
+                                                    )}
+                                                </div>
                                                 <p className="text-[11px] text-slate-400">ID user: {log.user_id ?? '-'}</p>
                                             </>
                                         ) : (
