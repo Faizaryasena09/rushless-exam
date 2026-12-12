@@ -1,5 +1,5 @@
 import { NextResponse } from 'next/server';
-import { query, transaction } from '@/app/lib/db';
+import { query, transaction, ensureExamToolkitSchema } from '@/app/lib/db';
 import { getIronSession } from 'iron-session';
 import { cookies } from 'next/headers';
 import { sessionOptions } from '@/app/lib/session';
@@ -52,18 +52,31 @@ async function POST(request) {
   if (licenseBlock) return licenseBlock;
 
   // 2. Get data from the request body
-  const { exam_name, description, require_safe_browser, require_seb, subject_id, allowed_classes } = await request.json();
+  const {
+    exam_name, description, require_safe_browser, require_seb, subject_id, allowed_classes,
+    allow_calculator, allow_scratchpad
+  } = await request.json();
 
   if (!exam_name) {
     return NextResponse.json({ message: 'Exam name is required' }, { status: 400 });
   }
 
   try {
+    const toolkitReady = await ensureExamToolkitSchema();
+
     const newExamId = await transaction(async (txQuery) => {
       // 1. Insert into rhs_exams
       const result = await txQuery({
-        query: 'INSERT INTO rhs_exams (exam_name, description, timer_mode, duration_minutes, subject_id, scoring_mode, auto_distribute) VALUES (?, ?, ?, ?, ?, ?, ?)',
-        values: [exam_name, description, 'async', 60, subject_id || null, 'raw', 1],
+        query: toolkitReady
+          ? 'INSERT INTO rhs_exams (exam_name, description, timer_mode, duration_minutes, subject_id, scoring_mode, auto_distribute, allow_calculator, allow_scratchpad) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)'
+          : 'INSERT INTO rhs_exams (exam_name, description, timer_mode, duration_minutes, subject_id, scoring_mode, auto_distribute) VALUES (?, ?, ?, ?, ?, ?, ?)',
+        values: toolkitReady
+          ? [
+              exam_name, description, 'async', 60, subject_id || null, 'raw', 1,
+              allow_calculator ? 1 : 0,
+              allow_scratchpad ? 1 : 0
+            ]
+          : [exam_name, description, 'async', 60, subject_id || null, 'raw', 1],
       });
 
       const examId = result.insertId;
@@ -114,16 +127,32 @@ async function PUT(request) {
   const licenseBlock = await assertActiveLicense();
   if (licenseBlock) return licenseBlock;
 
-  const { id, exam_name, description, require_safe_browser, require_seb, subject_id } = await request.json();
+  const {
+    id, exam_name, description, require_safe_browser, require_seb, subject_id,
+    allow_calculator, allow_scratchpad
+  } = await request.json();
 
   if (!id || !exam_name) {
     return NextResponse.json({ message: 'Exam ID and name are required' }, { status: 400 });
   }
 
   try {
+    const toolkitReady = await ensureExamToolkitSchema();
+
+    const examSets = ['exam_name = ?', 'description = ?', 'subject_id = ?'];
+    const examValues = [exam_name, description, subject_id || null];
+    if (toolkitReady && allow_calculator !== undefined) {
+      examSets.push('allow_calculator = ?');
+      examValues.push(allow_calculator ? 1 : 0);
+    }
+    if (toolkitReady && allow_scratchpad !== undefined) {
+      examSets.push('allow_scratchpad = ?');
+      examValues.push(allow_scratchpad ? 1 : 0);
+    }
+    examValues.push(id);
     await query({
-      query: 'UPDATE rhs_exams SET exam_name = ?, description = ?, subject_id = ? WHERE id = ?',
-      values: [exam_name, description, subject_id || null, id],
+      query: `UPDATE rhs_exams SET ${examSets.join(', ')} WHERE id = ?`,
+      values: examValues,
     });
 
     if (require_safe_browser !== undefined) {

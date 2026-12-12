@@ -215,6 +215,8 @@ export async function syncSchemaSafely() {
     ['rhs_exams', 'subject_id', 'INT DEFAULT NULL'],
     ['rhs_exams', 'is_archived', 'TINYINT(1) NOT NULL DEFAULT 0'],
     ['rhs_exams', 'archived_at', 'DATETIME NULL DEFAULT NULL'],
+    ['rhs_exams', 'allow_calculator', 'TINYINT(1) NOT NULL DEFAULT 0'],
+    ['rhs_exams', 'allow_scratchpad', 'TINYINT(1) NOT NULL DEFAULT 0'],
 
     ['rhs_exam_settings', 'require_safe_browser', 'BOOLEAN DEFAULT FALSE'],
     ['rhs_exam_settings', 'require_seb', 'BOOLEAN DEFAULT FALSE'],

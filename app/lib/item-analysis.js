@@ -19,6 +19,17 @@ export const DIFFICULTY_LEVELS = {
     easy: { key: 'easy', label: 'Mudah' },
 };
 
+export const DIAGNOSTIC_KKM = 75;
+
+export const QUESTION_TYPE_LABELS = {
+    multiple_choice: 'Pilihan Ganda',
+    multiple_choice_complex: 'PG Kompleks',
+    true_false: 'Benar / Salah',
+    [MATRIX_TYPE]: 'Tabel Pilihan Kompleks',
+    matching: 'Menjodohkan',
+    essay: 'Esai',
+};
+
 export const DISCRIMINATION_LEVELS = {
     veryGood: { key: 'veryGood', label: 'Sangat Baik' },
     good: { key: 'good', label: 'Baik' },
@@ -625,5 +636,124 @@ export function computeItemAnalysis({ exam, questions = [], attempts = [], answe
             participantCount,
         },
         questions: analyzedQuestions,
+    };
+}
+
+/**
+ * Diagnostik satu siswa: perbandingan kelas, penguasaan per tipe soal,
+ * butir lemah, dan rekomendasi belajar. Murni dari data yang sudah ada.
+ */
+export function computeStudentDiagnostic({
+    questions = [],
+    answers = [],
+    attemptScore = 0,
+    classAttempts = [],
+    scoringMode = 'percentage',
+    canRevealAnswers = false,
+}) {
+    const maxPoints = questions.reduce((sum, q) => sum + toNumber(q.points), 0);
+    const normalizeScore = (rawScore) => {
+        const safe = Math.max(0, toNumber(rawScore));
+        if (scoringMode === 'raw') {
+            return maxPoints > 0 ? Math.max(0, Math.min(100, (safe / maxPoints) * 100)) : 0;
+        }
+        return Math.max(0, Math.min(100, safe));
+    };
+
+    const answerMap = new Map(answers.map(ans => [Number(ans.question_id), ans]));
+    const classScores = classAttempts.map(row => normalizeScore(row.score));
+    const sortedScores = [...classScores].sort((a, b) => b - a);
+    const studentPercentage = normalizeScore(attemptScore);
+    const participantCount = sortedScores.length;
+    const classAverage = participantCount > 0
+        ? sortedScores.reduce((sum, score) => sum + score, 0) / participantCount
+        : 0;
+    const classHighest = participantCount > 0 ? sortedScores[0] : 0;
+    const rank = participantCount > 0
+        ? sortedScores.filter(score => score > studentPercentage).length + 1
+        : 0;
+    const percentile = participantCount > 1
+        ? Math.max(0, Math.min(100, ((participantCount - rank) / (participantCount - 1)) * 100))
+        : (participantCount === 1 ? 100 : 0);
+
+    const masteryMap = new Map();
+    questions.forEach(question => {
+        const type = question.question_type || 'multiple_choice';
+        if (!masteryMap.has(type)) {
+            masteryMap.set(type, {
+                type,
+                label: QUESTION_TYPE_LABELS[type] || type,
+                maxPoints: 0,
+                earnedPoints: 0,
+                questionCount: 0,
+            });
+        }
+        const entry = masteryMap.get(type);
+        const points = toNumber(question.points);
+        const earned = toNumber(answerMap.get(Number(question.id))?.score_earned);
+        entry.maxPoints += points;
+        entry.earnedPoints += earned;
+        entry.questionCount += 1;
+    });
+    const mastery = [...masteryMap.values()].map(entry => ({
+        ...entry,
+        earnedPoints: round(entry.earnedPoints, 2),
+        maxPoints: round(entry.maxPoints, 2),
+        percentage: entry.maxPoints > 0
+            ? round((Math.max(0, Math.min(entry.earnedPoints, entry.maxPoints)) / entry.maxPoints) * 100, 2)
+            : 0,
+    }));
+
+    const weakQuestions = questions
+        .map((question, index) => {
+            const ans = answerMap.get(Number(question.id));
+            const points = toNumber(question.points);
+            const earned = toNumber(ans?.score_earned);
+            if (ans && earned >= points) return null;
+            return {
+                questionId: question.id,
+                number: index + 1,
+                type: question.question_type,
+                typeLabel: QUESTION_TYPE_LABELS[question.question_type] || question.question_type,
+                questionText: question.question_text,
+                points,
+                scoreEarned: round(earned, 2),
+                studentAnswer: canRevealAnswers ? (ans?.selected_option ?? null) : null,
+                correctAnswer: canRevealAnswers ? question.correct_option : null,
+                answered: Boolean(ans && ans.selected_option !== null && ans.selected_option !== undefined && ans.selected_option !== ''),
+            };
+        })
+        .filter(Boolean);
+
+    const recommendations = [];
+    mastery
+        .filter(item => item.percentage < DIAGNOSTIC_KKM)
+        .sort((a, b) => a.percentage - b.percentage)
+        .forEach(item => {
+            recommendations.push(`Perkuat penguasaan ${item.label} (${item.percentage}%). Ulangi latihan pada tipe soal ini.`);
+        });
+    if (weakQuestions.length > 0) {
+        recommendations.push(`Pelajari ulang ${weakQuestions.length} butir soal yang belum mencapai poin penuh.`);
+    }
+    if (recommendations.length === 0) {
+        recommendations.push('Semua tipe soal sudah mencapai ambang penguasaan. Pertahankan dan lanjutkan latihan pengayaan.');
+    }
+
+    return {
+        classComparison: {
+            studentScore: round(studentPercentage, 2),
+            classAverage: round(classAverage, 2),
+            classHighest: round(classHighest, 2),
+            rank,
+            participantCount,
+            percentile: round(percentile, 2),
+            kkm: DIAGNOSTIC_KKM,
+            passed: studentPercentage >= DIAGNOSTIC_KKM,
+            scoringMode,
+        },
+        mastery,
+        weakQuestions,
+        recommendations,
+        canRevealAnswers,
     };
 }

@@ -13,6 +13,7 @@ import { toast } from 'sonner';
 import { useLanguage } from '@/app/context/LanguageContext';
 import { wallClockToEpochMs } from '@/app/lib/timezone';
 import MatrixTable from '@/app/components/exam/MatrixTable';
+import StudentDiagnosticModal from '@/app/components/exam/StudentDiagnosticModal';
 import { MATRIX_TYPE, normalizeMatrixColumns, parseMatrixAnswer } from '@/app/lib/matrix';
 
 // --- Palette Object (Source of Truth untuk Tema & Status) ---
@@ -65,6 +66,7 @@ export default function ExamResultsPage() {
     const [loading, setLoading] = useState(true);
     const [error, setError] = useState(null);
     const [selectedStudent, setSelectedStudent] = useState(null);
+    const [diagnosticStudent, setDiagnosticStudent] = useState(null);
     const [nameFilter, setNameFilter] = useState('');
     const [classFilter, setClassFilter] = useState('all');
     const [showExportModal, setShowExportModal] = useState(false);
@@ -426,6 +428,7 @@ export default function ExamResultsPage() {
                                         key={student.studentId}
                                         student={student}
                                         onOpen={() => handleRowClick(student)}
+                                        onDiagnostic={setDiagnosticStudent}
                                     />
                                 ))}
                             </tbody>
@@ -439,6 +442,7 @@ export default function ExamResultsPage() {
                                 key={student.studentId}
                                 student={student}
                                 onOpen={() => handleRowClick(student)}
+                                onDiagnostic={setDiagnosticStudent}
                                 compact
                             />
                         ))}
@@ -454,6 +458,16 @@ export default function ExamResultsPage() {
                     totalQuestions={resultsData?.totalQuestions}
                     onClose={() => setSelectedStudent(null)}
                     refresh={fetchResults}
+                />
+            )}
+
+            {diagnosticStudent && (
+                <StudentDiagnosticModal
+                    attemptId={diagnosticStudent.attempts?.[0]?.attemptId}
+                    studentName={diagnosticStudent.studentName}
+                    className={diagnosticStudent.className}
+                    examName={resultsData?.examName}
+                    onClose={() => setDiagnosticStudent(null)}
                 />
             )}
 
@@ -505,7 +519,7 @@ function SelectControl({ value, onChange, options, title, ariaLabel }) {
     );
 }
 
-function StudentRow({ student, onOpen, compact = false }) {
+function StudentRow({ student, onOpen, onDiagnostic, compact = false }) {
     const isCompleted = student.status === 'Completed';
     const score = Number(student.bestScore) || 0;
     const partialCount = Number(student.partialCount) || 0;
@@ -520,9 +534,16 @@ function StudentRow({ student, onOpen, compact = false }) {
 
     if (compact) {
         return (
-            <button
-                onClick={onOpen}
-                disabled={!isCompleted}
+            <div
+                role="button"
+                tabIndex={isCompleted ? 0 : -1}
+                onClick={isCompleted ? onOpen : undefined}
+                onKeyDown={(event) => {
+                    if (isCompleted && (event.key === 'Enter' || event.key === ' ')) {
+                        event.preventDefault();
+                        onOpen();
+                    }
+                }}
                 className={`w-full text-left relative overflow-hidden rounded-2xl border bg-white dark:bg-slate-900 p-4 ring-1 ring-slate-900/5 dark:ring-slate-100/5 shadow-sm transition-all duration-200 ${
                     isCompleted 
                         ? 'border-slate-200/80 dark:border-slate-800 hover:-translate-y-0.5 hover:shadow-md cursor-pointer' 
@@ -550,9 +571,21 @@ function StudentRow({ student, onOpen, compact = false }) {
                             </span>
                         )}
                     </div>
+                    {isCompleted && (
+                        <button
+                            type="button"
+                            onClick={(event) => {
+                                event.stopPropagation();
+                                onDiagnostic?.(student);
+                            }}
+                            className="shrink-0 rounded-lg border border-purple-200 dark:border-purple-900/60 bg-purple-50 dark:bg-purple-950/40 px-2 py-1 text-[10px] font-extrabold text-purple-700 dark:text-purple-300"
+                        >
+                            Diagnostik
+                        </button>
+                    )}
                     {isCompleted && <ChevronRight size={16} className="text-slate-400 shrink-0" />}
                 </div>
-            </button>
+            </div>
         );
     }
 
@@ -615,10 +648,22 @@ function StudentRow({ student, onOpen, compact = false }) {
             </td>
             <td className="px-4 py-3.5 text-right">
                 {isCompleted && (
-                    <span className="inline-flex items-center gap-1 text-xs font-semibold text-purple-600 dark:text-purple-400 group-hover:translate-x-0.5 transition-all">
-                        Analisis
-                        <ChevronRight size={14} />
-                    </span>
+                    <div className="inline-flex items-center justify-end gap-1.5">
+                        <span className="inline-flex items-center gap-1 text-xs font-semibold text-purple-600 dark:text-purple-400 group-hover:translate-x-0.5 transition-all">
+                            Detail
+                            <ChevronRight size={14} />
+                        </span>
+                        <button
+                            type="button"
+                            onClick={(event) => {
+                                event.stopPropagation();
+                                onDiagnostic?.(student);
+                            }}
+                            className="rounded-lg border border-purple-200 dark:border-purple-900/60 bg-purple-50 dark:bg-purple-950/40 px-2 py-1 text-[10px] font-extrabold text-purple-700 dark:text-purple-300 hover:bg-purple-100 dark:hover:bg-purple-950/60"
+                        >
+                            Diagnostik
+                        </button>
+                    </div>
                 )}
             </td>
         </tr>

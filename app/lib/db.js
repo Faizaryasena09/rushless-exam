@@ -411,6 +411,37 @@ export async function ensureManualGradingSchema() {
 }
 
 /**
+ * Kolom alat bantu ujian. Default 0 agar semua ujian lama tetap nonaktif.
+ * Idempoten; aman dipanggil berulang kali.
+ */
+let examToolkitSchemaPromise = null;
+
+export async function ensureExamToolkitSchema() {
+  if (!examToolkitSchemaPromise) {
+    examToolkitSchemaPromise = (async () => {
+      try {
+        await addColumnIfMissing(query, 'rhs_exams', 'allow_calculator', 'TINYINT(1) NOT NULL DEFAULT 0');
+        await addColumnIfMissing(query, 'rhs_exams', 'allow_scratchpad', 'TINYINT(1) NOT NULL DEFAULT 0');
+        const verified = await query({
+          query: `
+            SELECT COLUMN_NAME
+            FROM INFORMATION_SCHEMA.COLUMNS
+            WHERE TABLE_SCHEMA = DATABASE()
+              AND TABLE_NAME = 'rhs_exams'
+              AND COLUMN_NAME IN ('allow_calculator', 'allow_scratchpad')
+          `,
+        });
+        return Array.isArray(verified) && verified.length === 2;
+      } catch (error) {
+        console.error('[ensureExamToolkitSchema] Gagal menyiapkan kolom alat bantu:', error.message);
+        return false;
+      }
+    })();
+  }
+  return examToolkitSchemaPromise;
+}
+
+/**
  * Migrasi idempoten tabel lisensi: kolom HWID dan timestamp anti-rollback.
  */
 let licenseSchemaPromise = null;

@@ -15,6 +15,8 @@ export default function NewExamPage() {
   const [description, setDescription] = useState('');
   const [requireSafeBrowser, setRequireSafeBrowser] = useState(false);
   const [requireSeb, setRequireSeb] = useState(false);
+  const [allowCalculator, setAllowCalculator] = useState(false);
+  const [allowScratchpad, setAllowScratchpad] = useState(false);
   const [subjects, setSubjects] = useState([]);
   const [subjectId, setSubjectId] = useState('');
   const [classes, setClasses] = useState([]);
@@ -89,7 +91,9 @@ export default function NewExamPage() {
           require_safe_browser: requireSafeBrowser,
           require_seb: requireSeb,
           subject_id: subjectId || null,
-          allowed_classes: selectedClasses
+          allowed_classes: selectedClasses,
+          allow_calculator: allowCalculator,
+          allow_scratchpad: allowScratchpad
         }),
       });
 
@@ -250,6 +254,42 @@ export default function NewExamPage() {
                   checked={requireSeb}
                   onChange={(e) => setRequireSeb(e.target.checked)}
                   className="w-5 h-5 text-blue-600 dark:text-blue-500 rounded-lg focus:ring-blue-500 dark:focus:ring-blue-400 border-gray-300 dark:border-gray-600 dark:bg-slate-700 transition-all cursor-pointer"
+                />
+              </div>
+            </div>
+          </div>
+
+          {/* Alat Bantu Siswa */}
+          <div className="space-y-3">
+            <div>
+              <h3 className="text-sm font-bold text-slate-800 dark:text-slate-100">Alat Bantu Siswa</h3>
+              <p className="text-[11px] text-slate-500 dark:text-slate-400">Default nonaktif. Dapat diubah lagi di pengaturan ujian.</p>
+            </div>
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              <div className="flex items-center gap-3 p-4 bg-slate-50 dark:bg-slate-700/50 border border-slate-200 dark:border-slate-700 rounded-xl group">
+                <div className="flex-1">
+                  <label htmlFor="allowCalculator" className="block text-sm font-bold text-slate-700 dark:text-slate-300">Izinkan Kalkulator Ilmiah</label>
+                  <p className="text-[10px] text-slate-500 dark:text-slate-400 leading-tight">Siswa mendapat kalkulator ilmiah di halaman ujian.</p>
+                </div>
+                <input
+                  id="allowCalculator"
+                  type="checkbox"
+                  checked={allowCalculator}
+                  onChange={(e) => setAllowCalculator(e.target.checked)}
+                  className="w-5 h-5 text-indigo-600 rounded-lg focus:ring-indigo-500 border-gray-300 dark:border-gray-600 dark:bg-slate-700 cursor-pointer"
+                />
+              </div>
+              <div className="flex items-center gap-3 p-4 bg-slate-50 dark:bg-slate-700/50 border border-slate-200 dark:border-slate-700 rounded-xl group">
+                <div className="flex-1">
+                  <label htmlFor="allowScratchpad" className="block text-sm font-bold text-slate-700 dark:text-slate-300">Izinkan Coreta-coretan</label>
+                  <p className="text-[10px] text-slate-500 dark:text-slate-400 leading-tight">Siswa mendapat kanvas dan catatan sementara.</p>
+                </div>
+                <input
+                  id="allowScratchpad"
+                  type="checkbox"
+                  checked={allowScratchpad}
+                  onChange={(e) => setAllowScratchpad(e.target.checked)}
+                  className="w-5 h-5 text-indigo-600 rounded-lg focus:ring-indigo-500 border-gray-300 dark:border-gray-600 dark:bg-slate-700 cursor-pointer"
                 />
               </div>
             </div>

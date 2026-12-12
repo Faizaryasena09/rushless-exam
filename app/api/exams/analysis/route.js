@@ -7,7 +7,7 @@ import { query, ensureManualGradingSchema } from '@/app/lib/db';
 import { validateUserSession } from '@/app/lib/auth';
 import { assertActiveLicense } from '@/app/lib/license-guard';
 import { teacherOwnsExam } from '@/app/lib/exam-access';
-import { computeItemAnalysis } from '@/app/lib/item-analysis';
+import { computeItemAnalysis, computeStudentDiagnostic } from '@/app/lib/item-analysis';
 
 async function getSession() {
   const cookieStore = await cookies();
@@ -146,10 +146,14 @@ export async function GET(request) {
     }
 
     const examResult = await query({
-        query: `SELECT scoring_mode FROM rhs_exams WHERE id = ?`,
+        query: `SELECT scoring_mode, show_analysis FROM rhs_exams e
+                LEFT JOIN rhs_exam_settings s ON s.exam_id = e.id
+                WHERE e.id = ?`,
         values: [attempt.exam_id]
     });
     const scoringMode = examResult[0]?.scoring_mode || 'percentage';
+    const showAnalysisForStudent = Boolean(examResult[0]?.show_analysis);
+    const canRevealAnswers = session.user.roleName !== 'student' || showAnalysisForStudent;
 
     // 2. Get All Questions for this Exam
     // We need the question text and correct option (since this is analysis, we show correct answers)
@@ -180,6 +184,20 @@ export async function GET(request) {
         return acc;
     }, {});
 
+    // 3b. Diagnostik siswa: perbandingan kelas + penguasaan per tipe soal.
+    const classAttempts = await query({
+        query: `SELECT id, score FROM rhs_exam_attempts WHERE exam_id = ? AND status = 'completed'`,
+        values: [attempt.exam_id],
+    });
+    const diagnostic = computeStudentDiagnostic({
+        questions,
+        answers: studentAnswers,
+        attemptScore: attempt.score,
+        classAttempts,
+        scoringMode,
+        canRevealAnswers,
+    });
+
     // 4. Combine Data
     const analysis = questions.map(q => {
         const studentAns = studentAnswerMap[q.id];
@@ -208,7 +226,8 @@ export async function GET(request) {
     return NextResponse.json({
         score: attempt.score,
         scoringMode: scoringMode,
-        analysis: analysis
+        analysis: analysis,
+        diagnostic,
     });
 
   } catch (error) {

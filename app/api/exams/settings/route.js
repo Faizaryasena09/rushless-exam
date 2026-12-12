@@ -2,7 +2,7 @@ import { NextResponse } from 'next/server';
 import { getIronSession } from 'iron-session';
 import { cookies } from 'next/headers';
 import { sessionOptions } from '@/app/lib/session';
-import { query, transaction } from '@/app/lib/db';
+import { query, transaction, ensureExamToolkitSchema } from '@/app/lib/db';
 import redis, { isRedisReady } from '@/app/lib/redis';
 import { recalculateExamScores, distributeExamPoints, getExamSettings, invalidateExamCache } from '@/app/lib/exams';
 import { publish } from '@/app/lib/redis-pubsub';
@@ -82,7 +82,9 @@ export async function POST(request) {
       requireToken, tokenType, currentToken,
       violationAction,
       subjectId,
-      allowedClasses
+      allowedClasses,
+      allowCalculator,
+      allowScratchpad
     } = await request.json();
 
     if (!examId) {
@@ -109,6 +111,8 @@ export async function POST(request) {
       }
     }
 
+    const toolkitReady = await ensureExamToolkitSchema();
+
     await transaction(async (txQuery) => {
       // 1. Update rhs_exams
       const examFields = {
@@ -121,7 +125,9 @@ export async function POST(request) {
         scoring_mode: scoringMode,
         total_target_score: totalTargetScore,
         auto_distribute: autoDistribute,
-        subject_id: subjectId
+        subject_id: subjectId,
+        allow_calculator: toolkitReady && allowCalculator !== undefined ? (allowCalculator ? 1 : 0) : undefined,
+        allow_scratchpad: toolkitReady && allowScratchpad !== undefined ? (allowScratchpad ? 1 : 0) : undefined
       };
 
       const examUpdates = [];

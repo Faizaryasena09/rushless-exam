@@ -7,6 +7,7 @@ import { useUser } from '@/app/context/UserContext';
 import dynamic from 'next/dynamic';
 import MatrixTable from '@/app/components/exam/MatrixTable';
 import ImageLightbox from '@/app/components/exam/ImageLightbox';
+import ExamToolkit from '@/app/components/exam/ExamToolkit';
 import { MATRIX_TYPE, normalizeMatrixColumns, normalizeMatrixItems, parseMatrixAnswer, isMatrixAnswerComplete } from '@/app/lib/matrix';
 
 const JoditEditor = dynamic(() => import('jodit-react'), { ssr: false });
@@ -34,6 +35,73 @@ const isQuestionAnswered = (question, answer) => {
     return isMatrixAnswerComplete(answer, question.matrix_items);
   }
   return true;
+};
+
+/**
+ * Bangun Range dari offset teks relatif terhadap container soal.
+ * Dipakai CSS Custom Highlight API agar stabilo tidak mengubah DOM/matematika.
+ */
+const createTextRangeFromOffsets = (root, start, end) => {
+  if (!root || typeof document === 'undefined') return null;
+  const startOffset = Math.max(0, Math.min(start, end));
+  const endOffset = Math.max(startOffset, Math.max(start, end));
+  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+  let position = 0;
+  let startNode = null;
+  let endNode = null;
+  let startNodeOffset = 0;
+  let endNodeOffset = 0;
+
+  while (walker.nextNode()) {
+    const node = walker.currentNode;
+    const length = node.textContent.length;
+    if (!startNode && startOffset <= position + length) {
+      startNode = node;
+      startNodeOffset = Math.max(0, startOffset - position);
+    }
+    if (!endNode && endOffset <= position + length) {
+      endNode = node;
+      endNodeOffset = Math.max(0, endOffset - position);
+      break;
+    }
+    position += length;
+  }
+
+  if (!startNode || !endNode) return null;
+  const range = document.createRange();
+  range.setStart(startNode, Math.min(startNodeOffset, startNode.textContent.length));
+  range.setEnd(endNode, Math.min(endNodeOffset, endNode.textContent.length));
+  return range;
+};
+
+/**
+ * Bangun ulang HTML soal dengan <mark> stabilo. Dihitung sebagai string React
+ * supaya highlight tidak hilang saat timer/re-render halaman.
+ */
+const buildHighlightedHtml = (html, ranges = []) => {
+  if (!html || !Array.isArray(ranges) || ranges.length === 0 || typeof document === 'undefined') {
+    return html || '';
+  }
+  const container = document.createElement('div');
+  container.innerHTML = html;
+
+  [...ranges]
+    .sort((a, b) => b.start - a.start)
+    .forEach(item => {
+      const range = createTextRangeFromOffsets(container, item.start, item.end);
+      if (!range) return;
+      const mark = document.createElement('mark');
+      mark.className = item.color === 'green' ? 'exam-highlight-green' : 'exam-highlight-yellow';
+      try {
+        const contents = range.extractContents();
+        mark.appendChild(contents);
+        range.insertNode(mark);
+      } catch {
+        // Lewati range yang tidak bisa dibungkus dengan aman.
+      }
+    });
+
+  return container.innerHTML;
 };
 
 const formatTime = (seconds) => {
@@ -115,6 +183,22 @@ const Icons = {
   Type: () => (
     <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
       <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M3 5h12M9 5v12m0 0H7m2 0h2M13 12h7m-3.5 0v5m0 0H15m1.5 0H18" />
+    </svg>
+  ),
+  Layout: () => (
+    <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M4 5h16M4 12h10M4 19h7" />
+      <rect x="17" y="10" width="3" height="9" rx="1" strokeWidth="2" />
+    </svg>
+  ),
+  Toolkit: () => (
+    <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M9 7h6m-6 4h6m-6 4h2m4 0h2M5 3h14a2 2 0 012 2v14a2 2 0 01-2 2H5a2 2 0 01-2-2V5a2 2 0 012-2z" />
+    </svg>
+  ),
+  Strike: () => (
+    <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="2">
+      <path strokeLinecap="round" strokeLinejoin="round" d="M3 12h18M7 16c.7 1.2 2.3 2 5 2 2.8 0 4.5-1 4.5-2.5 0-1.6-1.7-2.2-4.5-2.7M17 8c-.7-1.2-2.3-2-5-2-2.5 0-4.1.8-4.5 2" />
     </svg>
   ),
   Refresh: () => (
@@ -207,9 +291,9 @@ const QuestionNavigation = memo(({ questions, answers, doubtful, currentIndex, o
   const progress = (answeredCount / questions.length) * 100;
 
   return (
-    <div className="bg-white dark:bg-slate-800 rounded-3xl shadow-xl shadow-slate-200/50 dark:shadow-none border border-slate-200 dark:border-slate-700 overflow-hidden sticky top-24 transition-all">
+    <div className="exam-surface bg-white dark:bg-slate-800 rounded-3xl shadow-xl shadow-slate-200/50 dark:shadow-none border border-slate-200 dark:border-slate-700 overflow-hidden sticky top-24 transition-all">
       {/* Header with Progress */}
-      <div className="relative p-5 border-b border-slate-100 dark:border-slate-700 bg-slate-50/30 dark:bg-slate-800/50">
+      <div className="exam-surface-soft relative p-5 border-b border-slate-100 dark:border-slate-700 bg-slate-50/30 dark:bg-slate-800/50">
         <div className="flex justify-between items-center mb-4">
           <div>
             <h3 className="text-sm font-black text-slate-900 dark:text-white uppercase tracking-tight">Status Progres</h3>
@@ -278,7 +362,7 @@ const QuestionNavigation = memo(({ questions, answers, doubtful, currentIndex, o
       </div>
 
       {/* Legend / Key */}
-      <div className="p-4 bg-slate-50 dark:bg-slate-800/50 border-t border-slate-100 dark:border-slate-700">
+      <div className="exam-surface-soft p-4 bg-slate-50 dark:bg-slate-800/50 border-t border-slate-100 dark:border-slate-700">
         <div className="flex flex-wrap gap-y-2 gap-x-4 items-center justify-center">
           <div className="flex items-center gap-1.5">
             <div className="w-2.5 h-2.5 rounded-full bg-emerald-500"></div>
@@ -376,11 +460,77 @@ const FinishConfirmationModal = ({ isOpen, onClose, onConfirm, questions, answer
 };
 
 
+const DEFAULT_LAYOUT_SETTINGS = {
+  template: 'default',
+  fontSize: 'md',
+  fontScale: 'default',
+  navPosition: 'right',
+  contentWidth: 'standard',
+  screenTheme: 'light',
+  answerLayout: 'stacked',
+};
+
+const LAYOUT_PRESETS = [
+  {
+    id: 'default',
+    label: 'Standar',
+    desc: 'Default asli Rushless',
+    values: { template: 'default', fontSize: 'md', navPosition: 'right', contentWidth: 'standard', screenTheme: 'light', answerLayout: 'stacked' },
+  },
+  {
+    id: 'focus',
+    label: 'Fokus',
+    desc: 'Drawer + area terpusat',
+    values: { template: 'focus', fontSize: 'md', navPosition: 'drawer', contentWidth: 'focus', screenTheme: 'light', answerLayout: 'stacked' },
+  },
+  {
+    id: 'left',
+    label: 'Navigasi Kiri',
+    desc: 'Panel sticky di kiri',
+    values: { template: 'left', fontSize: 'md', navPosition: 'left', contentWidth: 'standard', screenTheme: 'light', answerLayout: 'stacked' },
+  },
+  {
+    id: 'split',
+    label: 'Split Soal–Jawaban',
+    desc: 'Soal & jawaban berdampingan',
+    values: { template: 'split', fontSize: 'md', navPosition: 'right', contentWidth: 'standard', screenTheme: 'light', answerLayout: 'split' },
+  },
+  {
+    id: 'warm',
+    label: 'Kertas Nyaman',
+    desc: 'Latar krem hangat',
+    values: { template: 'warm', fontSize: 'md', navPosition: 'right', contentWidth: 'standard', screenTheme: 'warm', answerLayout: 'stacked' },
+  },
+];
+
+const LAYOUT_STORAGE_PREFIX = 'exam_layout_';
+
+const TEMP_TOOL_STORAGE_PREFIXES = [
+  'exam_highlights_',
+  'exam_strikes_',
+  'exam_scratch_canvas_',
+  'exam_scratch_notes_',
+];
+
+/** Hapus stabilo, coretan opsi, kanvas, dan catatan sementara setelah submit. */
+const clearTemporaryExamTools = (examId) => {
+  if (typeof window === 'undefined') return;
+  TEMP_TOOL_STORAGE_PREFIXES.forEach(prefix => {
+    try {
+      window.sessionStorage.removeItem(`${prefix}${examId}`);
+    } catch {
+      // sessionStorage bisa diblokir; state React tetap dibersihkan saat unmount.
+    }
+  });
+};
+
 export default function ExamTakingPage() {
   const router = useRouter();
   const params = useParams();
   const examId = params.id;
   const { user } = useUser();
+  // Halaman ujian hanya menampilkan nama lengkap peserta, bukan username.
+  const participantName = user?.name?.trim() || 'Peserta';
 
   const [examDetails, setExamDetails] = useState(null);
   const [attemptDetails, setAttemptDetails] = useState(null);
@@ -393,8 +543,18 @@ export default function ExamTakingPage() {
   const [error, setError] = useState(null);
   const [saveStatus, setSaveStatus] = useState('idle'); // 'idle', 'saving', 'saved', 'error'
   const [isDesktopSidebarOpen, setIsDesktopSidebarOpen] = useState(true);
-  const [fontSize, setFontSize] = useState('md'); // 'sm', 'md', 'lg', 'xl'
-  const [showFontSizeMenu, setShowFontSizeMenu] = useState(false);
+  const [layoutSettings, setLayoutSettings] = useState(DEFAULT_LAYOUT_SETTINGS);
+  const [layoutReady, setLayoutReady] = useState(false);
+  const [showLayoutMenu, setShowLayoutMenu] = useState(false);
+  const layoutMenuRef = useRef(null);
+  const [highlights, setHighlights] = useState({});
+  const [strikeMap, setStrikeMap] = useState({});
+  const [reviewToolsReady, setReviewToolsReady] = useState(false);
+  const [highlightToolbar, setHighlightToolbar] = useState(null);
+  const questionTextRef = useRef(null);
+  const [showToolkit, setShowToolkit] = useState(false);
+  const toolkitRef = useRef(null);
+  const fontSize = layoutSettings.fontSize;
   const [isOnline, setIsOnline] = useState(true);
   const [isTimerHidden, setIsTimerHidden] = useState(false);
   const [contentZoom, setContentZoom] = useState(100);
@@ -403,6 +563,17 @@ export default function ExamTakingPage() {
 
   // --- Derived State (Must be before hooks that use these) ---
   const currentQuestion = questions[currentQuestionIndex];
+  const supportsCssHighlights = typeof CSS !== 'undefined'
+    && Boolean(CSS.highlights)
+    && typeof window.Highlight !== 'undefined';
+  const highlightedQuestionHtml = useMemo(() => {
+    const originalHtml = currentQuestion?.question_text || '';
+    if (supportsCssHighlights) return originalHtml;
+    return buildHighlightedHtml(
+      originalHtml,
+      highlights[String(currentQuestion?.id)] || []
+    );
+  }, [currentQuestion?.id, currentQuestion?.question_text, highlights, supportsCssHighlights]);
 
   // Font Size Classes Mapping
   const fontSizeClasses = {
@@ -411,7 +582,238 @@ export default function ExamTakingPage() {
     lg: { question: 'text-xl md:text-2xl', options: 'text-lg' },
     xl: { question: 'text-2xl md:text-3xl', options: 'text-xl' }
   };
-  const fsClasses = fontSizeClasses[fontSize] || fontSizeClasses.md;
+  // Skala eksplisit dari panel Tampilan/Layout. Default tetap memakai
+  // fontSizeClasses lama agar tampilan awal 100% sama seperti sebelumnya.
+  const layoutFontSizeClasses = {
+    sm: { question: 'text-sm', options: 'text-xs' },
+    md: { question: 'text-base', options: 'text-sm' },
+    lg: { question: 'text-lg', options: 'text-base' },
+    xl: { question: 'text-xl', options: 'text-lg' }
+  };
+  const fsClasses = layoutSettings.fontScale && layoutSettings.fontScale !== 'default'
+    ? (layoutFontSizeClasses[layoutSettings.fontScale] || layoutFontSizeClasses.md)
+    : (fontSizeClasses[fontSize] || fontSizeClasses.md);
+
+  const allowCalculator = Boolean(examDetails?.allow_calculator);
+  const allowScratchpad = Boolean(examDetails?.allow_scratchpad);
+
+  const applyLayoutPreset = useCallback((preset) => {
+    setLayoutSettings({ ...DEFAULT_LAYOUT_SETTINGS, ...preset.values });
+    setIsDesktopSidebarOpen(preset.values.navPosition !== 'drawer');
+    setIsSidebarVisible(false);
+    setShowLayoutMenu(false);
+  }, []);
+
+  const updateLayoutSettings = useCallback((patch) => {
+    if (patch.navPosition) {
+      setIsDesktopSidebarOpen(patch.navPosition !== 'drawer');
+      if (patch.navPosition === 'drawer') setIsSidebarVisible(false);
+    }
+    setLayoutSettings(prev => ({ ...prev, ...patch, template: patch.template ?? 'custom' }));
+  }, []);
+
+  const resetLayoutSettings = useCallback(() => {
+    setLayoutSettings(DEFAULT_LAYOUT_SETTINGS);
+    setIsDesktopSidebarOpen(true);
+    setIsSidebarVisible(false);
+    setContentZoom(100);
+    setShowLayoutMenu(false);
+  }, []);
+
+  // Muat preferensi tampilan sementara. Tidak ada request ke server.
+  useEffect(() => {
+    let saved = null;
+    try {
+      const raw = window.sessionStorage.getItem(`${LAYOUT_STORAGE_PREFIX}${examId}`);
+      if (raw) saved = JSON.parse(raw);
+    } catch {
+      // sessionStorage bisa diblokir; state React tetap menjadi fallback memori.
+    }
+    if (saved && typeof saved === 'object') {
+      setLayoutSettings(prev => ({ ...prev, ...saved }));
+    }
+    setLayoutReady(true);
+  }, [examId]);
+
+  // Simpan hanya di sessionStorage — sementara dan tidak menyentuh database.
+  useEffect(() => {
+    if (!layoutReady) return;
+    try {
+      window.sessionStorage.setItem(`${LAYOUT_STORAGE_PREFIX}${examId}`, JSON.stringify(layoutSettings));
+    } catch {
+      // Diamkan saja; fallback memori tetap aktif sampai tab ditutup.
+    }
+  }, [layoutReady, layoutSettings, examId]);
+
+  // Stabilo & coret opsi: hanya sessionStorage, per ujian.
+  useEffect(() => {
+    try {
+      const rawHighlights = window.sessionStorage.getItem(`exam_highlights_${examId}`);
+      const rawStrikes = window.sessionStorage.getItem(`exam_strikes_${examId}`);
+      setHighlights(rawHighlights ? JSON.parse(rawHighlights) : {});
+      setStrikeMap(rawStrikes ? JSON.parse(rawStrikes) : {});
+    } catch {
+      setHighlights({});
+      setStrikeMap({});
+    }
+    setReviewToolsReady(true);
+  }, [examId]);
+
+  useEffect(() => {
+    if (!reviewToolsReady) return;
+    try {
+      window.sessionStorage.setItem(`exam_highlights_${examId}`, JSON.stringify(highlights));
+    } catch {
+      // fallback memori
+    }
+  }, [highlights, reviewToolsReady, examId]);
+
+  useEffect(() => {
+    if (!reviewToolsReady) return;
+    try {
+      window.sessionStorage.setItem(`exam_strikes_${examId}`, JSON.stringify(strikeMap));
+    } catch {
+      // fallback memori
+    }
+  }, [strikeMap, reviewToolsReady, examId]);
+
+  // Browser modern: stabilo via CSS Custom Highlight API agar DOM & seleksi
+  // native tidak disentuh. Browser lama memakai fallback <mark> di HTML.
+  useEffect(() => {
+    if (!supportsCssHighlights) return undefined;
+    const clear = () => {
+      CSS.highlights.delete('exam-yellow');
+      CSS.highlights.delete('exam-green');
+    };
+    clear();
+
+    const container = questionTextRef.current;
+    if (!container || !currentQuestion?.id) return clear;
+
+    const ranges = highlights[String(currentQuestion.id)] || [];
+    const yellow = [];
+    const green = [];
+    ranges.forEach(item => {
+      const range = createTextRangeFromOffsets(container, item.start, item.end);
+      if (!range) return;
+      if (item.color === 'green') green.push(range);
+      else yellow.push(range);
+    });
+
+    if (yellow.length > 0) CSS.highlights.set('exam-yellow', new window.Highlight(...yellow));
+    if (green.length > 0) CSS.highlights.set('exam-green', new window.Highlight(...green));
+    return clear;
+  }, [supportsCssHighlights, highlights, currentQuestion?.id, highlightedQuestionHtml, fontSize, contentZoom]);
+
+  // Tutup popover saat klik di luar atau menekan Escape.
+  useEffect(() => {
+    if (!showLayoutMenu) return undefined;
+    const handlePointerDown = (event) => {
+      if (layoutMenuRef.current && !layoutMenuRef.current.contains(event.target)) {
+        setShowLayoutMenu(false);
+      }
+    };
+    const handleKeyDown = (event) => {
+      if (event.key === 'Escape') setShowLayoutMenu(false);
+    };
+    document.addEventListener('pointerdown', handlePointerDown);
+    document.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener('pointerdown', handlePointerDown);
+      document.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [showLayoutMenu]);
+
+  const handleQuestionTextSelection = useCallback(() => {
+    const container = questionTextRef.current;
+    if (!container || !currentQuestion?.id) return;
+    const selection = window.getSelection();
+    if (!selection || selection.rangeCount === 0) return;
+    const range = selection.getRangeAt(0);
+    if (range.collapsed || !container.contains(range.commonAncestorContainer)) {
+      setHighlightToolbar(null);
+      return;
+    }
+
+    const prefix = document.createRange();
+    prefix.selectNodeContents(container);
+    prefix.setEnd(range.startContainer, range.startOffset);
+    const start = prefix.toString().length;
+    prefix.setEnd(range.endContainer, range.endOffset);
+    const end = prefix.toString().length;
+    if (end <= start) return;
+
+    const rect = range.getBoundingClientRect();
+    setHighlightToolbar({
+      questionId: currentQuestion.id,
+      start,
+      end,
+      x: rect.left + rect.width / 2,
+      y: rect.top,
+    });
+  }, [currentQuestion?.id]);
+
+  const applyTextHighlight = useCallback((color) => {
+    if (!highlightToolbar || highlightToolbar.questionId !== currentQuestion?.id) return;
+    const qid = String(currentQuestion.id);
+    setHighlights(prev => {
+      const next = [...(prev[qid] || []), {
+        start: highlightToolbar.start,
+        end: highlightToolbar.end,
+        color,
+      }].slice(-60);
+      return { ...prev, [qid]: next };
+    });
+    setHighlightToolbar(null);
+  }, [highlightToolbar, currentQuestion?.id]);
+
+  const removeTextHighlight = useCallback(() => {
+    if (!highlightToolbar || highlightToolbar.questionId !== currentQuestion?.id) return;
+    const qid = String(currentQuestion.id);
+    const { start, end } = highlightToolbar;
+    setHighlights(prev => ({
+      ...prev,
+      [qid]: (prev[qid] || []).filter(item => !(item.end > start && item.start < end)),
+    }));
+    setHighlightToolbar(null);
+  }, [highlightToolbar, currentQuestion?.id]);
+
+  const toggleStrike = useCallback((questionId, optionKey) => {
+    const qid = String(questionId);
+    setStrikeMap(prev => {
+      const keys = new Set(prev[qid] || []);
+      if (keys.has(optionKey)) keys.delete(optionKey);
+      else keys.add(optionKey);
+      return { ...prev, [qid]: [...keys] };
+    });
+  }, []);
+
+  // Elemen soal di-memo agar perubahan state mini-toolbar tidak membuat ulang
+  // DOM soal. Ini menjaga seleksi teks native (biru) tetap terlihat.
+  const questionTextElement = useMemo(() => (
+    <div
+      ref={questionTextRef}
+      onMouseUp={handleQuestionTextSelection}
+      onTouchEnd={() => window.setTimeout(handleQuestionTextSelection, 0)}
+      className={`${fsClasses.question} font-medium text-slate-800 dark:text-slate-100 leading-relaxed overflow-x-auto custom-content-wrapper transition-all duration-300 min-w-0 break-words`}
+      style={{ zoom: `${contentZoom}%` }}
+      dangerouslySetInnerHTML={{ __html: highlightedQuestionHtml }}
+    />
+  ), [fsClasses.question, contentZoom, highlightedQuestionHtml, handleQuestionTextSelection]);
+
+  const navPosition = layoutSettings.navPosition;
+  const isSplitAnswer = layoutSettings.answerLayout === 'split';
+  const showDesktopNav = navPosition !== 'drawer' && isDesktopSidebarOpen;
+  const contentWidthClass = layoutSettings.contentWidth === 'focus'
+    ? 'max-w-3xl'
+    : layoutSettings.contentWidth === 'full'
+      ? 'max-w-none'
+      : 'max-w-7xl';
+  const layoutThemeClass = layoutSettings.screenTheme === 'dark'
+    ? 'dark'
+    : layoutSettings.screenTheme === 'warm'
+      ? 'exam-warm'
+      : '';
 
   // Jawaban tabel pernyataan disimpan sebagai JSON string, jadi di-decode di sini
   // supaya tabel bisa menerima objek biasa.
@@ -601,6 +1003,7 @@ export default function ExamTakingPage() {
       if (typeof window !== 'undefined') {
         localStorage.removeItem(`exam_instructions_ack_${examId}`);
         localStorage.removeItem(`exam_answers_backup_${examId}`);
+        clearTemporaryExamTools(examId);
       }
 
       // Improved check: handles true, 1, or "1" from database response OR falling back to local state
@@ -1384,6 +1787,7 @@ export default function ExamTakingPage() {
             sse.close();
             if (typeof window !== 'undefined') {
               localStorage.removeItem(`exam_instructions_ack_${examId}`);
+              clearTemporaryExamTools(examId);
             }
             setTimeLeft(0);
 
@@ -1418,6 +1822,7 @@ export default function ExamTakingPage() {
             // Admin force-ended this attempt — clear the instruction confirmation for this exam
             if (typeof window !== 'undefined') {
               localStorage.removeItem(`exam_instructions_ack_${examId}`);
+              clearTemporaryExamTools(examId);
             }
 
             // Unlock Android App if running in Rushless Safer
@@ -1744,11 +2149,11 @@ return (
               {user && (
                 <div className="flex items-center gap-3 px-3.5 py-3 rounded-xl bg-slate-50 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-800">
                   <span className="shrink-0 w-9 h-9 rounded-lg bg-slate-900 dark:bg-white text-white dark:text-slate-900 flex items-center justify-center text-sm font-bold">
-                    {user.name ? user.name.charAt(0).toUpperCase() : (user.username ? user.username.charAt(0).toUpperCase() : 'U')}
+                    {participantName.charAt(0).toUpperCase()}
                   </span>
                   <div className="min-w-0">
                     <p className="text-[11px] uppercase tracking-wide font-semibold text-slate-400">Peserta</p>
-                    <p className="text-sm font-semibold text-slate-800 dark:text-white truncate">{user.name || user.username}</p>
+                    <p className="text-sm font-semibold text-slate-800 dark:text-white truncate">{participantName}</p>
                   </div>
                 </div>
               )}
@@ -1821,7 +2226,7 @@ return (
                 disabled={startingExam || !instructionsConfirmed}
                 className={`w-full inline-flex items-center justify-center gap-2 px-4 py-3 rounded-lg font-semibold transition-colors ${!instructionsConfirmed
                   ? 'bg-slate-100 dark:bg-slate-800 text-slate-400 dark:text-slate-500 cursor-not-allowed'
-                  : 'bg-slate-900 dark:bg-white text-white dark:text-slate-900 hover:opacity-90 disabled:opacity-60'}`}
+                  : 'bg-slate-900 dark:bg-white text-white dark:text-slate-900 hover:bg-slate-800 dark:hover:bg-slate-200 disabled:opacity-60'}`}
               >
                 {startingExam ? 'Memulai...' : instructionsConfirmed ? 'Mulai Ujian Sekarang' : 'Centang konfirmasi untuk melanjutkan'}
                 {!startingExam && instructionsConfirmed && <Icons.ChevronRight />}
@@ -1894,7 +2299,7 @@ if (showTokenModal) {
             <button
               onClick={() => startExamProcess(examDetails)}
               disabled={startingExam || tokenInput.length < 1}
-              className="w-full inline-flex items-center justify-center gap-2 px-4 py-3 rounded-lg text-sm font-semibold bg-slate-900 dark:bg-white text-white dark:text-slate-900 hover:opacity-90 transition-opacity disabled:opacity-50 disabled:cursor-not-allowed"
+              className="w-full inline-flex items-center justify-center gap-2 px-4 py-3 rounded-lg text-sm font-semibold bg-slate-900 dark:bg-white text-white dark:text-slate-900 hover:bg-slate-800 dark:hover:bg-slate-200 transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
             >
               {startingExam ? 'Memverifikasi...' : 'Verifikasi & Mulai Ujian'}
               {!startingExam && <Icons.ChevronRight />}
@@ -1921,7 +2326,7 @@ if (showTokenModal) {
               <div className="px-6 pb-6 space-y-2">
                 <button
                   onClick={() => { setTokenInput(''); setError(null); }}
-                  className="w-full inline-flex items-center justify-center px-4 py-2.5 rounded-lg text-sm font-semibold bg-slate-900 dark:bg-white text-white dark:text-slate-900 hover:opacity-90 transition-opacity"
+                  className="w-full inline-flex items-center justify-center px-4 py-2.5 rounded-lg text-sm font-semibold bg-slate-900 dark:bg-white text-white dark:text-slate-900 hover:bg-slate-800 dark:hover:bg-slate-200 transition-colors"
                 >
                   Masukkan Ulang Token
                 </button>
@@ -1941,7 +2346,7 @@ if (showTokenModal) {
 
   // --- RENDERING ACTUAL EXAM ---
   return (
-    <div className="min-h-screen bg-slate-50/50 dark:bg-transparent pb-20">
+    <div className={`min-h-screen bg-slate-50/50 dark:bg-transparent pb-20 ${layoutThemeClass}`}>
       <style dangerouslySetInnerHTML={{ __html: `
           @keyframes fadeInUp {
             from {
@@ -1983,6 +2388,55 @@ if (showTokenModal) {
           .animate-question-fade {
             animation: questionFade 0.25s cubic-bezier(0.16, 1, 0.3, 1) forwards;
           }
+          /* Template Kertas Nyaman: hanya aktif lewat class .exam-warm. */
+          .exam-warm {
+            background-color: #f3ebdd !important;
+          }
+          .exam-warm header,
+          .exam-warm .exam-surface {
+            background-color: #fffaf1 !important;
+            border-color: #e6dac5 !important;
+          }
+          .exam-warm .exam-surface-soft {
+            background-color: #efe3d0 !important;
+            border-color: #e6dac5 !important;
+          }
+          .exam-warm .custom-content-wrapper,
+          .exam-warm .exam-text {
+            color: #3f3a33 !important;
+          }
+          .exam-warm .bg-white { background-color: #fffaf1 !important; }
+          .exam-warm .bg-slate-50,
+          .exam-warm .bg-slate-50\\/30,
+          .exam-warm .bg-slate-50\\/50,
+          .exam-warm .bg-slate-50\\/60,
+          .exam-warm .bg-slate-50\\/70 { background-color: #f1e6d5 !important; }
+          .exam-warm .bg-slate-100 { background-color: #ece0cd !important; }
+          .exam-warm .text-slate-900,
+          .exam-warm .text-slate-800,
+          .exam-warm .text-slate-700 { color: #3f3a33 !important; }
+          .exam-warm .text-slate-600,
+          .exam-warm .text-slate-500 { color: #6b6257 !important; }
+          ::highlight(exam-yellow) {
+            background-color: rgba(250, 204, 21, 0.55);
+            color: inherit;
+          }
+          ::highlight(exam-green) {
+            background-color: rgba(52, 211, 153, 0.45);
+            color: inherit;
+          }
+          mark.exam-highlight-yellow {
+            background-color: rgba(250, 204, 21, 0.55);
+            color: inherit;
+            border-radius: 2px;
+            padding: 0;
+          }
+          mark.exam-highlight-green {
+            background-color: rgba(52, 211, 153, 0.45);
+            color: inherit;
+            border-radius: 2px;
+            padding: 0;
+          }
       ` }} />
       {/* Offline Alert Banner */}
       {!isOnline && (
@@ -2005,10 +2459,10 @@ if (showTokenModal) {
       )}
 
 
-      <header className="animate-fade-in-down bg-white dark:bg-slate-800 border-b border-slate-200 dark:border-slate-700 sticky top-0 z-30 shadow-sm">
+      <header className="exam-surface animate-fade-in-down bg-white dark:bg-slate-800 border-b border-slate-200 dark:border-slate-700 sticky top-0 z-30 shadow-sm">
         <div className="max-w-7xl mx-auto px-3 md:px-8 h-16 flex items-center justify-between gap-4">
           <div className="flex items-center gap-2 md:gap-4 min-w-0 flex-1">
-            <button onClick={() => router.back()} className="p-2 hover:bg-slate-100 dark:hover:bg-slate-700 rounded-full text-slate-500 dark:text-slate-400 transition-colors flex-shrink-0">
+            <button onClick={() => router.back()} className="p-2 hover:bg-slate-100 dark:hover:bg-slate-700 rounded-full text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-100 transition-colors flex-shrink-0">
               <Icons.ArrowLeft />
             </button>
             <div className="min-w-0">
@@ -2021,7 +2475,7 @@ if (showTokenModal) {
             {user && (
               <div className="hidden md:flex flex-col text-right">
                 <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider leading-none">Peserta</span>
-                <span className="text-sm font-black text-slate-800 dark:text-white mt-1 leading-none">{user.name || user.username}</span>
+                <span className="text-sm font-black text-slate-800 dark:text-white mt-1 leading-none">{participantName}</span>
               </div>
             )}
             <div className="hidden sm:block">
@@ -2034,59 +2488,231 @@ if (showTokenModal) {
               disabled={refreshingQuestions}
               aria-label="Muat ulang soal"
               title="Muat Ulang Soal"
-              className="flex p-2.5 rounded-xl transition-all active:scale-95 bg-white text-slate-500 hover:bg-slate-50 border border-slate-200 dark:bg-slate-800 dark:border-slate-700 dark:text-slate-400 dark:hover:bg-slate-700 disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 focus-visible:ring-offset-2 dark:focus-visible:ring-offset-slate-800"
+              className="flex p-2.5 rounded-xl transition-all active:scale-95 bg-white text-slate-500 hover:bg-slate-50 hover:text-slate-800 border border-slate-200 dark:bg-slate-800 dark:border-slate-700 dark:text-slate-400 dark:hover:bg-slate-700 dark:hover:text-slate-100 disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 focus-visible:ring-offset-2 dark:focus-visible:ring-offset-slate-800"
             >
               <Icons.Refresh />
             </button>
 
-            {/* Font Size Control */}
-            <div className="relative">
-              <button
-                onClick={() => setShowFontSizeMenu(!showFontSizeMenu)}
-                aria-label="Ukuran font dan zoom tampilan"
-                aria-expanded={showFontSizeMenu}
-                aria-haspopup="true"
-                className={`flex p-2.5 rounded-xl transition-all active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 focus-visible:ring-offset-2 dark:focus-visible:ring-offset-slate-800 ${showFontSizeMenu
+            {(allowCalculator || allowScratchpad) && (
+              <div ref={toolkitRef} className="relative">
+                <button
+                  onClick={() => setShowToolkit(prev => !prev)}
+                  aria-label="Buka alat bantu kalkulator dan coretan"
+                  aria-expanded={showToolkit}
+                  className={`flex items-center gap-1.5 p-2.5 rounded-xl transition-all active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 focus-visible:ring-offset-2 dark:focus-visible:ring-offset-slate-800 ${showToolkit
                     ? 'bg-indigo-50 text-indigo-600 dark:bg-indigo-900/40 dark:text-indigo-400 border border-indigo-200 dark:border-indigo-800'
-                    : 'bg-white text-slate-500 hover:bg-slate-50 border border-slate-200 dark:bg-slate-800 dark:border-slate-700 dark:text-slate-400 dark:hover:bg-slate-700'
+                    : 'bg-white text-slate-500 hover:bg-slate-50 hover:text-slate-800 border border-slate-200 dark:bg-slate-800 dark:border-slate-700 dark:text-slate-400 dark:hover:bg-slate-700 dark:hover:text-slate-100'
+                    }`}
+                  title="Alat Bantu"
+                >
+                  <Icons.Toolkit />
+                  <span className="hidden lg:inline text-xs font-bold">Alat Bantu</span>
+                </button>
+                {showToolkit && (
+                  <ExamToolkit
+                    allowCalculator={allowCalculator}
+                    allowScratchpad={allowScratchpad}
+                    examId={examId}
+                    questionId={currentQuestion?.id}
+                    onClose={() => setShowToolkit(false)}
+                    anchorRef={toolkitRef}
+                  />
+                )}
+              </div>
+            )}
+
+            {/* Layout & Tampilan Sementara */}
+            <div ref={layoutMenuRef} className="relative">
+              <button
+                onClick={() => setShowLayoutMenu(!showLayoutMenu)}
+                aria-label="Pilihan template dan tampilan ujian"
+                aria-expanded={showLayoutMenu}
+                aria-haspopup="true"
+                className={`flex p-2.5 rounded-xl transition-all active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 focus-visible:ring-offset-2 dark:focus-visible:ring-offset-slate-800 ${showLayoutMenu
+                    ? 'bg-indigo-50 text-indigo-600 dark:bg-indigo-900/40 dark:text-indigo-400 border border-indigo-200 dark:border-indigo-800'
+                    : 'bg-white text-slate-500 hover:bg-slate-50 hover:text-slate-800 border border-slate-200 dark:bg-slate-800 dark:border-slate-700 dark:text-slate-400 dark:hover:bg-slate-700 dark:hover:text-slate-100'
                   }`}
-                title="Ukuran font &amp; zoom"
+                title="Tampilan / Layout"
               >
-                <Icons.Type />
+                <Icons.Layout />
               </button>
 
-              {showFontSizeMenu && (
+              {showLayoutMenu && (
                 <>
-                  <div className="fixed inset-0 z-40" onClick={() => setShowFontSizeMenu(false)}></div>
-                  <div className="absolute right-0 mt-2 w-64 max-h-[70vh] overflow-y-auto bg-white dark:bg-slate-800 rounded-2xl shadow-2xl border border-slate-200 dark:border-slate-700 z-50 py-2 animate-in zoom-in-95 duration-200 origin-top-right">
-                    <div className="px-4 py-2 border-b border-slate-100 dark:border-slate-700">
-                      <span className="text-[10px] font-black text-slate-400 uppercase tracking-widest">Ukuran Font</span>
-                    </div>
-                    {[
-                      { id: 'sm', label: 'Kecil', class: 'text-xs' },
-                      { id: 'md', label: 'Sedang (Default)', class: 'text-sm' },
-                      { id: 'lg', label: 'Besar', class: 'text-base' },
-                      { id: 'xl', label: 'Ekstra Besar', class: 'text-lg' }
-                    ].map((size) => (
-                      <button
-                        key={size.id}
-                        onClick={() => { setFontSize(size.id); setShowFontSizeMenu(false); }}
-                        className={`w-full flex items-center justify-between px-4 py-3 hover:bg-slate-50 dark:hover:bg-slate-700/50 transition-colors ${fontSize === size.id ? 'text-indigo-600 dark:text-indigo-400 font-bold' : 'text-slate-600 dark:text-slate-300'
-                          }`}
-                      >
-                        <span className={size.class}>{size.label}</span>
-                        {fontSize === size.id && <Icons.CheckCircleSmall />}
+                  <div className="absolute right-0 mt-2 w-[21rem] max-w-[calc(100vw-1.5rem)] max-h-[80vh] overflow-y-auto bg-white dark:bg-slate-800 rounded-2xl shadow-2xl border border-slate-200 dark:border-slate-700 z-50 p-4 animate-in zoom-in-95 duration-200 origin-top-right">
+                    <div className="flex items-start justify-between gap-3 mb-3">
+                      <div>
+                        <h3 className="text-sm font-black text-slate-900 dark:text-white">Tampilan / Layout</h3>
+                        <p className="text-[10px] text-slate-400 font-semibold mt-0.5">Sementara di perangkat ini. Tidak mengubah ujian.</p>
+                      </div>
+                      <button onClick={() => setShowLayoutMenu(false)} className="p-1.5 rounded-lg text-slate-400 hover:bg-slate-100 hover:text-slate-700 dark:hover:bg-slate-700 dark:hover:text-slate-100" aria-label="Tutup panel tampilan">
+                        <Icons.XCircle />
                       </button>
-                    ))}
+                    </div>
 
-                    <div className="mt-1 border-t border-slate-100 dark:border-slate-700 px-4 pt-3 pb-1">
+                    <div className="grid grid-cols-2 gap-2 mb-4">
+                      {LAYOUT_PRESETS.map(preset => {
+                        const active = layoutSettings.template === preset.id;
+                        return (
+                          <button
+                            key={preset.id}
+                            type="button"
+                            onClick={() => applyLayoutPreset(preset)}
+                            className={`text-left rounded-xl border p-2.5 transition-all ${active
+                              ? 'border-indigo-400 dark:border-indigo-600 bg-indigo-50/70 dark:bg-indigo-950/40 ring-2 ring-indigo-500/10'
+                              : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:border-indigo-300 dark:hover:border-indigo-700'
+                              }`}
+                          >
+                            <div className="h-9 rounded-lg bg-slate-100 dark:bg-slate-700/60 mb-2 p-1 flex gap-1 overflow-hidden">
+                              {preset.id === 'focus' ? (
+                                <div className="flex-1 rounded bg-indigo-200 dark:bg-indigo-800/70 my-0.5" />
+                              ) : preset.id === 'left' ? (
+                                <>
+                                  <div className="w-3 rounded bg-indigo-300 dark:bg-indigo-700" />
+                                  <div className="flex-1 rounded bg-indigo-200 dark:bg-indigo-800/70" />
+                                </>
+                              ) : preset.id === 'split' ? (
+                                <>
+                                  <div className="w-1/2 rounded bg-indigo-200 dark:bg-indigo-800/70" />
+                                  <div className="w-1/2 rounded bg-emerald-200 dark:bg-emerald-800/70" />
+                                </>
+                              ) : preset.id === 'warm' ? (
+                                <div className="flex-1 rounded bg-amber-100 dark:bg-amber-900/40 border border-amber-200 dark:border-amber-800/60" />
+                              ) : (
+                                <>
+                                  <div className="flex-1 rounded bg-slate-200 dark:bg-slate-600" />
+                                  <div className="w-3 rounded bg-slate-300 dark:bg-slate-500" />
+                                </>
+                              )}
+                            </div>
+                            <div className="text-[11px] font-extrabold text-slate-800 dark:text-slate-100">{preset.label}</div>
+                            <div className="text-[9px] font-semibold text-slate-400">{preset.desc}</div>
+                          </button>
+                        );
+                      })}
+                    </div>
+
+                    <div className="space-y-3">
+                      <div>
+                        <div className="text-[10px] font-black uppercase tracking-widest text-slate-400 mb-1.5">Ukuran Teks</div>
+                        <div className="grid grid-cols-2 gap-1.5">
+                          {[
+                            { id: 'sm', label: 'Kecil' },
+                            { id: 'md', label: 'Normal' },
+                            { id: 'lg', label: 'Besar' },
+                            { id: 'xl', label: 'Ekstra Besar' },
+                          ].map(option => (
+                            <button
+                              key={option.id}
+                              type="button"
+                              onClick={() => updateLayoutSettings({ fontScale: option.id })}
+                              className={`px-1 py-1.5 rounded-lg border text-[10px] font-bold transition-colors ${layoutSettings.fontScale === option.id
+                                ? 'border-indigo-400 dark:border-indigo-600 bg-indigo-50 dark:bg-indigo-950/40 text-indigo-700 dark:text-indigo-300'
+                                : 'border-slate-200 dark:border-slate-700 text-slate-500 dark:text-slate-400 hover:bg-slate-50 dark:hover:bg-slate-700/50'
+                                }`}
+                            >
+                              {option.label}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+
+                      <div>
+                        <div className="text-[10px] font-black uppercase tracking-widest text-slate-400 mb-1.5">Posisi Panel Nomor</div>
+                        <div className="grid grid-cols-3 gap-1.5">
+                          {[
+                            { id: 'right', label: 'Kanan' },
+                            { id: 'left', label: 'Kiri' },
+                            { id: 'drawer', label: 'Drawer' },
+                          ].map(option => (
+                            <button
+                              key={option.id}
+                              type="button"
+                              onClick={() => updateLayoutSettings({ navPosition: option.id })}
+                              className={`px-1 py-1.5 rounded-lg border text-[10px] font-bold transition-colors ${navPosition === option.id
+                                ? 'border-indigo-400 dark:border-indigo-600 bg-indigo-50 dark:bg-indigo-950/40 text-indigo-700 dark:text-indigo-300'
+                                : 'border-slate-200 dark:border-slate-700 text-slate-500 dark:text-slate-400 hover:bg-slate-50 dark:hover:bg-slate-700/50'
+                                }`}
+                            >
+                              {option.label}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+
+                      <div>
+                        <div className="text-[10px] font-black uppercase tracking-widest text-slate-400 mb-1.5">Susunan Soal &amp; Jawaban</div>
+                        <div className="grid grid-cols-2 gap-1.5">
+                          {[
+                            { id: 'stacked', label: 'Atas – Bawah' },
+                            { id: 'split', label: 'Kiri – Kanan' },
+                          ].map(option => (
+                            <button
+                              key={option.id}
+                              type="button"
+                              onClick={() => updateLayoutSettings({ answerLayout: option.id })}
+                              className={`px-1 py-1.5 rounded-lg border text-[10px] font-bold transition-colors ${layoutSettings.answerLayout === option.id
+                                ? 'border-indigo-400 dark:border-indigo-600 bg-indigo-50 dark:bg-indigo-950/40 text-indigo-700 dark:text-indigo-300'
+                                : 'border-slate-200 dark:border-slate-700 text-slate-500 dark:text-slate-400 hover:bg-slate-50 dark:hover:bg-slate-700/50'
+                                }`}
+                            >
+                              {option.label}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+
+                      <div>
+                        <div className="text-[10px] font-black uppercase tracking-widest text-slate-400 mb-1.5">Lebar Area Soal</div>
+                        <div className="grid grid-cols-3 gap-1.5">
+                          {[
+                            { id: 'focus', label: 'Ringkas' },
+                            { id: 'standard', label: 'Standar' },
+                            { id: 'full', label: 'Penuh' },
+                          ].map(option => (
+                            <button
+                              key={option.id}
+                              type="button"
+                              onClick={() => updateLayoutSettings({ contentWidth: option.id })}
+                              className={`px-1 py-1.5 rounded-lg border text-[10px] font-bold transition-colors ${layoutSettings.contentWidth === option.id
+                                ? 'border-indigo-400 dark:border-indigo-600 bg-indigo-50 dark:bg-indigo-950/40 text-indigo-700 dark:text-indigo-300'
+                                : 'border-slate-200 dark:border-slate-700 text-slate-500 dark:text-slate-400 hover:bg-slate-50 dark:hover:bg-slate-700/50'
+                                }`}
+                            >
+                              {option.label}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+
+                      <div>
+                        <div className="text-[10px] font-black uppercase tracking-widest text-slate-400 mb-1.5">Tema Layar</div>
+                        <div className="grid grid-cols-3 gap-1.5">
+                          {[
+                            { id: 'light', label: 'Terang' },
+                            { id: 'warm', label: 'Kertas Hangat' },
+                            { id: 'dark', label: 'Gelap' },
+                          ].map(option => (
+                            <button
+                              key={option.id}
+                              type="button"
+                              onClick={() => updateLayoutSettings({ screenTheme: option.id })}
+                              className={`px-1 py-1.5 rounded-lg border text-[10px] font-bold transition-colors ${layoutSettings.screenTheme === option.id
+                                ? 'border-indigo-400 dark:border-indigo-600 bg-indigo-50 dark:bg-indigo-950/40 text-indigo-700 dark:text-indigo-300'
+                                : 'border-slate-200 dark:border-slate-700 text-slate-500 dark:text-slate-400 hover:bg-slate-50 dark:hover:bg-slate-700/50'
+                                }`}
+                            >
+                              {option.label}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="mt-3 border-t border-slate-100 dark:border-slate-700 pt-3">
                       <div className="flex items-center justify-between gap-3">
-                        <label htmlFor="content-zoom" className="text-[10px] font-black text-slate-400 uppercase tracking-widest">
-                          Zoom Tampilan
-                        </label>
-                        <span className="text-xs font-bold tabular-nums text-indigo-600 dark:text-indigo-400" aria-live="polite">
-                          {contentZoom}%
-                        </span>
+                        <span className="text-[10px] font-black uppercase tracking-widest text-slate-400">Zoom Tampilan</span>
+                        <span className="text-[11px] font-bold tabular-nums text-indigo-600 dark:text-indigo-400">{contentZoom}%</span>
                       </div>
                       <div className="mt-2 flex items-center gap-2">
                         <button
@@ -2094,12 +2720,11 @@ if (showTokenModal) {
                           onClick={() => setContentZoom((value) => Math.max(80, value - 10))}
                           disabled={contentZoom <= 80}
                           aria-label="Perkecil tampilan soal"
-                          className="grid h-8 w-8 shrink-0 place-items-center rounded-lg border border-slate-200 text-sm font-bold text-slate-600 transition-colors hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-40 dark:border-slate-600 dark:text-slate-300 dark:hover:bg-slate-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
+                          className="grid h-8 w-8 shrink-0 place-items-center rounded-lg border border-slate-200 text-sm font-bold text-slate-600 transition-colors hover:bg-slate-50 hover:text-slate-900 disabled:cursor-not-allowed disabled:opacity-40 dark:border-slate-600 dark:text-slate-300 dark:hover:bg-slate-700 dark:hover:text-white"
                         >
                           −
                         </button>
                         <input
-                          id="content-zoom"
                           type="range"
                           min="80"
                           max="200"
@@ -2114,36 +2739,25 @@ if (showTokenModal) {
                           onClick={() => setContentZoom((value) => Math.min(200, value + 10))}
                           disabled={contentZoom >= 200}
                           aria-label="Perbesar tampilan soal"
-                          className="grid h-8 w-8 shrink-0 place-items-center rounded-lg border border-slate-200 text-sm font-bold text-slate-600 transition-colors hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-40 dark:border-slate-600 dark:text-slate-300 dark:hover:bg-slate-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
+                          className="grid h-8 w-8 shrink-0 place-items-center rounded-lg border border-slate-200 text-sm font-bold text-slate-600 transition-colors hover:bg-slate-50 hover:text-slate-900 disabled:cursor-not-allowed disabled:opacity-40 dark:border-slate-600 dark:text-slate-300 dark:hover:bg-slate-700 dark:hover:text-white"
                         >
                           +
                         </button>
                       </div>
-                      <button
-                        type="button"
-                        onClick={() => setContentZoom(100)}
-                        className="mt-2 w-full rounded-lg border border-slate-200 px-3 py-1.5 text-[11px] font-semibold text-slate-600 transition-colors hover:bg-slate-50 dark:border-slate-600 dark:text-slate-300 dark:hover:bg-slate-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
-                      >
-                        Reset ke 100%
-                      </button>
                     </div>
+
+                    <button
+                      type="button"
+                      onClick={resetLayoutSettings}
+                      className="mt-4 w-full px-3 py-2 rounded-xl border border-rose-200 dark:border-rose-900/60 bg-rose-50 dark:bg-rose-950/30 text-[11px] font-extrabold text-rose-700 dark:text-rose-300 hover:bg-rose-100 dark:hover:bg-rose-950/50 transition-colors"
+                    >
+                      Reset ke Standar
+                    </button>
                   </div>
                 </>
               )}
             </div>
 
-            <button
-              onClick={() => setIsDesktopSidebarOpen(!isDesktopSidebarOpen)}
-              aria-label={isDesktopSidebarOpen ? 'Sembunyikan daftar soal' : 'Tampilkan daftar soal'}
-              aria-pressed={isDesktopSidebarOpen}
-              className={`hidden md:flex p-2.5 rounded-xl transition-all active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 focus-visible:ring-offset-2 dark:focus-visible:ring-offset-slate-800 ${isDesktopSidebarOpen
-                  ? 'bg-indigo-50 text-indigo-600 dark:bg-indigo-900/40 dark:text-indigo-400 border border-indigo-200 dark:border-indigo-800'
-                  : 'bg-white text-slate-500 hover:bg-slate-50 border border-slate-200 dark:bg-slate-800 dark:border-slate-700 dark:text-slate-400 dark:hover:bg-slate-700'
-                }`}
-              title={isDesktopSidebarOpen ? "Sembunyikan Navigasi" : "Tampilkan Navigasi"}
-            >
-              <Icons.Sidebar />
-            </button>
             <Timer
               timeLeft={timeLeft}
               isHidden={isTimerHidden}
@@ -2158,20 +2772,25 @@ if (showTokenModal) {
       <button
         onClick={() => setIsSidebarVisible(true)}
         aria-label="Tampilkan daftar soal"
-        className="md:hidden fixed bottom-16 right-4 z-40 flex items-center justify-center w-12 h-12 bg-indigo-600 hover:bg-indigo-700 text-white rounded-full shadow-lg hover:scale-105 active:scale-95 transition-all border border-indigo-500 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white focus-visible:ring-offset-2 focus-visible:ring-offset-indigo-700"
+        className={`${navPosition === 'drawer' ? '' : 'md:hidden'} fixed bottom-16 right-4 z-40 flex items-center justify-center w-12 h-12 bg-indigo-600 hover:bg-indigo-700 text-white rounded-full shadow-lg hover:scale-105 active:scale-95 transition-all border border-indigo-500 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white focus-visible:ring-offset-2 focus-visible:ring-offset-indigo-700`}
         title="Tampilkan Daftar Soal"
       >
         <Icons.Grid />
       </button>
 
-      <div className="max-w-7xl mx-auto px-4 py-3 md:p-8 w-full min-w-0 overflow-hidden">
+      <div className={`${contentWidthClass} mx-auto px-4 py-3 md:p-8 w-full min-w-0 overflow-hidden`}>
         <div className="grid grid-cols-1 md:grid-cols-12 gap-6 md:gap-8">
-          <div className={`${isDesktopSidebarOpen ? 'md:col-span-8 lg:col-span-9' : 'md:col-span-12'} animate-fade-in-up space-y-6 transition-all duration-500 ease-in-out min-w-0 w-full`} style={{ animationDelay: '150ms', animationFillMode: 'forwards' }}>
+          {showDesktopNav && navPosition === 'left' && (
+            <div className="animate-fade-in-up hidden md:block md:col-span-4 lg:col-span-3 transition-all duration-500 ease-in-out" style={{ animationDelay: '200ms', animationFillMode: 'forwards' }}>
+              <QuestionNavigation questions={questions} answers={answers} doubtful={doubtfulAnswers} currentIndex={currentQuestionIndex} onSelect={handleSelectQuestion} />
+            </div>
+          )}
+          <div className={`${showDesktopNav ? 'md:col-span-8 lg:col-span-9' : 'md:col-span-12'} animate-fade-in-up space-y-6 transition-all duration-500 ease-in-out min-w-0 w-full`} style={{ animationDelay: '150ms', animationFillMode: 'forwards' }}>
             <div
               ref={questionCardRef}
               onClickCapture={openLightboxFromEvent}
               onKeyDownCapture={handleQuestionAreaKeyDown}
-              className="bg-white dark:bg-slate-800 rounded-2xl shadow-sm border border-slate-200 dark:border-slate-700 overflow-hidden min-h-[500px] flex flex-col w-full min-w-0"
+              className="exam-surface bg-white dark:bg-slate-800 rounded-2xl shadow-sm border border-slate-200 dark:border-slate-700 overflow-hidden min-h-[500px] flex flex-col w-full min-w-0"
             >
               {currentQuestion ? (
                 <>
@@ -2201,15 +2820,12 @@ if (showTokenModal) {
                         </span>
                       </button>
                     </div>
-                    <div className="prose prose-slate dark:prose-invert max-w-none mb-8 min-w-0 w-full overflow-hidden">
-                      <div
-                        className={`${fsClasses.question} font-medium text-slate-800 dark:text-slate-100 leading-relaxed overflow-x-auto custom-content-wrapper transition-all duration-300 min-w-0 break-words`}
-                        style={{ zoom: `${contentZoom}%` }}
-                        dangerouslySetInnerHTML={{ __html: currentQuestion.question_text }}
-                      />
+                    <div className={isSplitAnswer ? 'grid grid-cols-1 lg:grid-cols-2 gap-6 lg:gap-8 items-start' : ''}>
+                    <div className={`prose prose-slate dark:prose-invert max-w-none min-w-0 w-full ${isSplitAnswer ? 'mb-0 lg:max-h-[calc(100vh-14rem)] lg:overflow-y-auto lg:pr-2' : 'mb-8 overflow-hidden'}`}>
+                      {questionTextElement}
                     </div>
                     <div
-                      className="space-y-3"
+                      className={`space-y-3 ${isSplitAnswer ? 'min-w-0 lg:max-h-[calc(100vh-14rem)] lg:overflow-y-auto lg:pr-1' : ''}`}
                       style={currentQuestion.question_type === 'essay' ? undefined : { zoom: `${contentZoom}%` }}
                     >
                       {currentQuestion.question_type === 'essay' ? (
@@ -2244,6 +2860,9 @@ if (showTokenModal) {
                               const isSelected = isComplex
                                 ? (answers[currentQuestion.id] || '').split(',').includes(option.originalKey)
                                 : answers[currentQuestion.id] === option.originalKey;
+                              const supportsStrike = currentQuestion.question_type === 'multiple_choice' || isComplex;
+                              const isStruck = supportsStrike
+                                && (strikeMap[String(currentQuestion.id)] || []).includes(option.originalKey);
 
                               return (
                                 <div
@@ -2252,18 +2871,41 @@ if (showTokenModal) {
                                   aria-checked={isSelected}
                                   tabIndex={0}
                                   onClick={() => handleAnswerSelect(currentQuestion.id, option.originalKey)}
+                                  onContextMenu={(event) => {
+                                    if (!supportsStrike) return;
+                                    event.preventDefault();
+                                    event.stopPropagation();
+                                    toggleStrike(currentQuestion.id, option.originalKey);
+                                  }}
                                   onKeyDown={(event) => {
                                     if (event.key === 'Enter' || event.key === ' ') {
                                       event.preventDefault();
                                       handleAnswerSelect(currentQuestion.id, option.originalKey);
                                     }
                                   }}
-                                  className={`group flex items-center gap-3 md:gap-4 p-3 md:p-4 rounded-xl border transition-all cursor-pointer relative overflow-hidden focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 focus-visible:ring-offset-2 dark:focus-visible:ring-offset-slate-800 ${isSelected ? 'bg-indigo-50 dark:bg-indigo-900/30 border-indigo-500 dark:border-indigo-500 shadow-sm ring-1 ring-indigo-500' : 'bg-white dark:bg-slate-700/50 border-slate-200 dark:border-slate-600 hover:border-indigo-400 dark:hover:border-indigo-500 hover:bg-slate-50 dark:hover:bg-slate-700'}`}
+                                  className={`group flex items-center gap-3 md:gap-4 p-3 md:p-4 rounded-xl border transition-all cursor-pointer relative overflow-hidden focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 focus-visible:ring-offset-2 dark:focus-visible:ring-offset-slate-800 ${isSelected ? 'bg-indigo-50 dark:bg-indigo-900/30 border-indigo-500 dark:border-indigo-500 shadow-sm ring-1 ring-indigo-500' : 'bg-white dark:bg-slate-700/50 border-slate-200 dark:border-slate-600 hover:border-indigo-400 dark:hover:border-indigo-500 hover:bg-slate-50 dark:hover:bg-slate-700'} ${isStruck ? 'opacity-60 hover:opacity-85' : ''}`}
+                                  title={supportsStrike ? 'Klik kanan untuk mencoret opsi ini' : undefined}
                                 >
                                   <div aria-hidden="true" className={`flex-shrink-0 w-8 h-8 flex items-center justify-center rounded-lg text-sm font-bold transition-colors ${isSelected ? 'bg-indigo-600 text-white' : 'bg-slate-100 dark:bg-slate-600 text-slate-500 dark:text-slate-300 group-hover:bg-indigo-600 group-hover:text-white'}`}>{optionLabel}</div>
                                   <div className="overflow-x-auto flex-1 min-w-0 custom-content-wrapper">
-                                    <div className={`${fsClasses.options} font-medium transition-all duration-300 ${isSelected ? 'text-indigo-900 dark:text-indigo-200' : 'text-slate-700 dark:text-slate-300 group-hover:text-indigo-900 dark:group-hover:text-white'} break-words`} dangerouslySetInnerHTML={{ __html: option.text }} />
+                                    <div className={`${fsClasses.options} font-medium transition-all duration-300 ${isSelected ? 'text-indigo-900 dark:text-indigo-200' : 'text-slate-700 dark:text-slate-300 group-hover:text-indigo-900 dark:group-hover:text-white'} break-words ${isStruck ? 'line-through opacity-60' : ''}`} dangerouslySetInnerHTML={{ __html: option.text }} />
                                   </div>
+                                  {supportsStrike && (
+                                    <button
+                                      type="button"
+                                      onClick={(event) => {
+                                        event.preventDefault();
+                                        event.stopPropagation();
+                                        toggleStrike(currentQuestion.id, option.originalKey);
+                                      }}
+                                      aria-label={isStruck ? `Batalkan coretan opsi ${optionLabel}` : `Coret opsi ${optionLabel}`}
+                                      aria-pressed={isStruck}
+                                      className={`shrink-0 grid h-8 w-8 place-items-center rounded-lg border transition-colors ${isStruck ? 'border-amber-300 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/40 text-amber-700 dark:text-amber-300' : 'border-transparent text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-600 hover:text-slate-600 dark:hover:text-slate-200'}`}
+                                      title={isStruck ? 'Batalkan coretan' : 'Coret opsi pengecoh'}
+                                    >
+                                      <Icons.Strike />
+                                    </button>
+                                  )}
                                   {isComplex ? (
                                     <div aria-hidden="true" className={`w-6 h-6 rounded flex items-center justify-center border-2 transition-all ${isSelected ? 'bg-indigo-600 border-indigo-600' : 'border-slate-300 dark:border-slate-500'}`}>
                                       {isSelected && <svg className="w-4 h-4 text-white" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="3" d="M5 13l4 4L19 7" /></svg>}
@@ -2346,6 +2988,7 @@ if (showTokenModal) {
                         </div>
                       )}
                     </div>
+                    </div>
 
                     <style jsx global>{`
                         html, body, main {
@@ -2369,8 +3012,10 @@ if (showTokenModal) {
                             background-color: rgb(30 41 59);
                         }
                         .custom-content-wrapper img:hover {
-                            opacity: 0.94;
+                            opacity: 1;
                             box-shadow: 0 10px 25px -10px rgba(15, 23, 42, 0.35);
+                            outline: 2px solid rgba(99, 102, 241, 0.35);
+                            outline-offset: 2px;
                         }
                         .custom-content-wrapper img:focus-visible {
                             outline: 2px solid #6366f1;
@@ -2413,7 +3058,7 @@ if (showTokenModal) {
                             color: #64748b;
                         `}</style>
                   </div>
-                  <div className="bg-slate-50 dark:bg-slate-800/50 px-2 md:px-8 py-5 md:py-8 border-t border-slate-200 dark:border-slate-700 flex flex-col-reverse md:flex-row justify-between items-center gap-4">
+                  <div className="exam-surface-soft bg-slate-50 dark:bg-slate-800/50 px-2 md:px-8 py-5 md:py-8 border-t border-slate-200 dark:border-slate-700 flex flex-col-reverse md:flex-row justify-between items-center gap-4">
                     <button onClick={() => handleClearAnswer(currentQuestion.id)} disabled={!answers[currentQuestion.id]} className={`text-[10px] md:text-sm font-black flex items-center gap-2 px-4 py-2.5 rounded-xl transition-all ${!answers[currentQuestion.id] ? 'opacity-0 pointer-events-none' : 'text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-900/20 active:scale-95'}`}>
                       <Icons.Trash />
                       Hapus <span className="hidden sm:inline">Jawaban</span>
@@ -2453,7 +3098,7 @@ if (showTokenModal) {
               )}
             </div>
           </div>
-          {isDesktopSidebarOpen && (
+          {showDesktopNav && navPosition !== 'left' && (
             <div className="animate-fade-in-up hidden md:block md:col-span-4 lg:col-span-3 transition-all duration-500 ease-in-out" style={{ animationDelay: '200ms', animationFillMode: 'forwards' }}>
               <QuestionNavigation questions={questions} answers={answers} doubtful={doubtfulAnswers} currentIndex={currentQuestionIndex} onSelect={handleSelectQuestion} />
             </div>
@@ -2461,7 +3106,7 @@ if (showTokenModal) {
         </div>
       </div>
       {/* Question Navigation Drawer (Mobile only) */}
-      <div className="fixed inset-0 z-50 md:hidden pointer-events-none">
+      <div className={`fixed inset-0 z-50 ${navPosition === 'drawer' ? '' : 'md:hidden'} pointer-events-none`}>
         {/* Backdrop */}
         <div 
           className={`absolute inset-0 bg-slate-900/60 backdrop-blur-md transition-opacity duration-300 ${isSidebarVisible ? 'opacity-100 pointer-events-auto' : 'opacity-0 pointer-events-none'}`} 
@@ -2475,7 +3120,7 @@ if (showTokenModal) {
           aria-label="Daftar soal"
           aria-hidden={!isSidebarVisible}
           inert={!isSidebarVisible}
-          className={`absolute right-0 top-0 h-full w-[85%] sm:w-80 bg-white dark:bg-slate-900 shadow-2xl flex flex-col transition-transform duration-300 ease-[cubic-bezier(0.16,1,0.3,1)] pointer-events-auto ${isSidebarVisible ? 'translate-x-0' : 'translate-x-full'}`}
+          className={`exam-surface absolute right-0 top-0 h-full w-[85%] sm:w-80 bg-white dark:bg-slate-900 shadow-2xl flex flex-col transition-transform duration-300 ease-[cubic-bezier(0.16,1,0.3,1)] pointer-events-auto ${isSidebarVisible ? 'translate-x-0' : 'translate-x-full'}`}
         >
 
             {/* Drawer Header */}
@@ -2487,7 +3132,7 @@ if (showTokenModal) {
                 </h3>
                 <p className="text-[10px] font-bold text-slate-400 uppercase tracking-widest mt-1">Ujian: {examDetails?.exam_name}</p>
                 {user && (
-                  <p className="text-[10px] font-bold text-indigo-600 dark:text-indigo-400 uppercase tracking-widest mt-0.5">Peserta: {user.name || user.username}</p>
+                  <p className="text-[10px] font-bold text-indigo-600 dark:text-indigo-400 uppercase tracking-widest mt-0.5">Peserta: {participantName}</p>
                 )}
               </div>
               <button
@@ -2557,7 +3202,7 @@ if (showTokenModal) {
             <div className="p-6 border-t border-slate-100 dark:border-slate-800 bg-slate-50 dark:bg-slate-800/30">
               <button
                 onClick={() => setIsSidebarVisible(false)}
-                className="w-full py-4 bg-slate-900 dark:bg-white text-white dark:text-slate-900 font-black rounded-2xl shadow-xl hover:opacity-90 active:scale-[0.98] transition-all uppercase tracking-widest text-xs"
+                className="w-full py-4 bg-slate-900 dark:bg-white text-white dark:text-slate-900 font-black rounded-2xl shadow-xl hover:bg-slate-800 dark:hover:bg-slate-100 active:scale-[0.98] transition-all uppercase tracking-widest text-xs"
               >
                 Tutup Panel
               </button>
@@ -2608,9 +3253,56 @@ if (showTokenModal) {
         </div>
       )}
 
+      {/* Floating toolbar stabilo teks soal */}
+      {highlightToolbar && highlightToolbar.questionId === currentQuestion?.id && (
+        <div
+          data-highlight-toolbar
+          className="fixed z-[140] flex items-center gap-1 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-1.5 py-1 shadow-xl"
+          style={{
+            left: Math.min(
+              Math.max(highlightToolbar.x, 120),
+              (typeof window !== 'undefined' ? window.innerWidth - 120 : highlightToolbar.x)
+            ),
+            top: Math.max(56, highlightToolbar.y - 8),
+            transform: 'translate(-50%, -100%)',
+          }}
+          onMouseDown={(event) => event.preventDefault()}
+        >
+          <button
+            type="button"
+            onClick={() => applyTextHighlight('yellow')}
+            className="inline-flex items-center gap-1 rounded-lg px-2 py-1.5 text-[10px] font-extrabold text-amber-700 dark:text-amber-300 hover:bg-amber-50 dark:hover:bg-amber-950/40"
+          >
+            <span className="h-2.5 w-2.5 rounded-sm bg-amber-400" /> Kuning
+          </button>
+          <button
+            type="button"
+            onClick={() => applyTextHighlight('green')}
+            className="inline-flex items-center gap-1 rounded-lg px-2 py-1.5 text-[10px] font-extrabold text-emerald-700 dark:text-emerald-300 hover:bg-emerald-50 dark:hover:bg-emerald-950/40"
+          >
+            <span className="h-2.5 w-2.5 rounded-sm bg-emerald-400" /> Hijau
+          </button>
+          <button
+            type="button"
+            onClick={removeTextHighlight}
+            className="inline-flex items-center gap-1 rounded-lg px-2 py-1.5 text-[10px] font-extrabold text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800"
+          >
+            Hapus
+          </button>
+          <button
+            type="button"
+            onClick={() => setHighlightToolbar(null)}
+            aria-label="Tutup toolbar stabilo"
+            className="grid h-7 w-7 place-items-center rounded-lg text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 hover:text-slate-700 dark:hover:text-slate-200"
+          >
+            ×
+          </button>
+        </div>
+      )}
+
       {/* Lightbox / zoom gambar soal */}
       {lightboxImage && (
-        <ImageLightbox image={lightboxImage} onClose={() => setLightboxImage(null)} />
+        <ImageLightbox key={lightboxImage.src} image={lightboxImage} theme={layoutSettings.screenTheme} onClose={() => setLightboxImage(null)} />
       )}
     </div>
   );

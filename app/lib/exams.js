@@ -1,4 +1,4 @@
-import { query, transaction, ensureArchiveSchema, ensureManualGradingSchema } from './db';
+import { query, transaction, ensureArchiveSchema, ensureManualGradingSchema, ensureExamToolkitSchema } from './db';
 import { computeFinalScore, loadExamQuestions, scoreStoredAnswer } from './grading';
 import redis, { isRedisReady } from './redis';
 import { cookies } from 'next/headers';
@@ -143,13 +143,18 @@ export async function getExamSettings(examId, forceFresh = false) {
         if (cached) return JSON.parse(cached);
     }
 
+    const toolkitReady = await ensureExamToolkitSchema();
+    const toolkitFields = toolkitReady
+        ? ', e.allow_calculator, e.allow_scratchpad'
+        : ', 0 AS allow_calculator, 0 AS allow_scratchpad';
+
     const results = await query({
         query: `
             SELECT 
                 e.id, e.id as exam_id, e.exam_name, e.description, e.subject_id,
                 e.shuffle_questions, e.shuffle_answers, e.timer_mode, 
                 e.duration_minutes, e.min_time_minutes, e.max_attempts,
-                e.scoring_mode, e.total_target_score, e.auto_distribute,
+                e.scoring_mode, e.total_target_score, e.auto_distribute${toolkitFields},
                 s.start_time, s.end_time,
                 UNIX_TIMESTAMP(s.start_time) as start_time_ts,
                 UNIX_TIMESTAMP(s.end_time) as end_time_ts,
@@ -189,6 +194,8 @@ export async function getExamSettings(examId, forceFresh = false) {
         scoring_mode: results[0].scoring_mode || 'percentage',
         total_target_score: results[0].total_target_score || 100,
         auto_distribute: Boolean(results[0].auto_distribute),
+        allow_calculator: Boolean(results[0].allow_calculator),
+        allow_scratchpad: Boolean(results[0].allow_scratchpad),
         require_safe_browser: Boolean(results[0].require_safe_browser),
         require_seb: Boolean(results[0].require_seb),
         require_geschool: Boolean(results[0].require_geschool),

@@ -4,7 +4,7 @@ import { useParams, useRouter } from 'next/navigation';
 import { useEffect, useState, useCallback, useRef, useMemo } from 'react';
 import Link from 'next/link';
 import { toast } from 'sonner';
-import { ArrowLeft, ClipboardList, ChevronDown, ChevronRight, Check, Plus, CheckCircle2, AlertCircle, AlertTriangle, Info, Clock, Users, ShieldCheck, KeyRound } from 'lucide-react';
+import { ArrowLeft, ClipboardList, ChevronDown, ChevronRight, Check, Plus, CheckCircle2, AlertCircle, AlertTriangle, Info, Clock, Users, ShieldCheck, KeyRound, Calculator } from 'lucide-react';
 import dynamic from 'next/dynamic';
 import { mysqlToDatetimeLocal, datetimeLocalToMysql, formatDateTime } from '@/app/lib/timezone';
 import { useLanguage } from '@/app/context/LanguageContext';
@@ -99,6 +99,8 @@ export default function ManageExamPage() {
   const [showResult, setShowResult] = useState(false);
   const [showAnalysis, setShowAnalysis] = useState(false);
   const [requireAllAnswered, setRequireAllAnswered] = useState(false);
+  const [allowCalculator, setAllowCalculator] = useState(false);
+  const [allowScratchpad, setAllowScratchpad] = useState(false);
 
   const [requireToken, setRequireToken] = useState(false);
   const [tokenType, setTokenType] = useState('static');
@@ -116,6 +118,7 @@ export default function ManageExamPage() {
     keamanan: true,
     token: true,
     petunjuk: false,
+    alat: true,
     hasil: true
   });
 
@@ -192,6 +195,8 @@ export default function ManageExamPage() {
       setShowResult(!!data.show_result);
       setShowAnalysis(!!data.show_analysis);
       setRequireAllAnswered(!!data.require_all_answered);
+      setAllowCalculator(!!data.allow_calculator);
+      setAllowScratchpad(!!data.allow_scratchpad);
       setRequireToken(!!data.require_token);
       setTokenType(data.token_type || 'static');
       setCurrentToken(data.current_token || '');
@@ -287,6 +292,8 @@ export default function ManageExamPage() {
         showResult: showResult,
         showAnalysis: showAnalysis,
         requireAllAnswered: requireAllAnswered,
+        allowCalculator: allowCalculator,
+        allowScratchpad: allowScratchpad,
         requireToken: requireToken,
         tokenType: tokenType,
         currentToken: currentToken,
@@ -330,7 +337,7 @@ export default function ManageExamPage() {
     return () => clearTimeout(saveTimeoutRef.current);
   }, [
     examName, description, subjectId, startTime, endTime, shuffleQuestions, shuffleAnswers,
-    timerMode, durationMinutes, minTimeMinutes, maxAttempts, requireSafeBrowser, requireSeb, requireGeschool, selectedClasses, showInstructions, instructionType, customInstructions, showResult, showAnalysis, requireAllAnswered, requireToken, tokenType, currentToken, violationAction
+    timerMode, durationMinutes, minTimeMinutes, maxAttempts, requireSafeBrowser, requireSeb, requireGeschool, selectedClasses, showInstructions, instructionType, customInstructions, showResult, showAnalysis, requireAllAnswered, allowCalculator, allowScratchpad, requireToken, tokenType, currentToken, violationAction
   ]);
 
 if (loading) {
@@ -688,6 +695,36 @@ if (loading) {
             </Field>
           </Section>
 
+          {/* Alat Bantu Siswa */}
+          <Section
+            id="alat"
+            title="Alat Bantu Siswa"
+            description="Tampilkan kalkulator ilmiah dan/atau coreta-coretan di halaman pengerjaan. Default nonaktif."
+            open={openSections.alat}
+            onToggle={() => setOpenSections(p => ({ ...p, alat: !p.alat }))}
+            badge={allowCalculator || allowScratchpad ? 'Aktif' : null}
+          >
+            <div className="divide-y divide-slate-100 dark:divide-slate-800 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden">
+              <Switch
+                id="allow-calculator"
+                label="Izinkan Kalkulator Ilmiah"
+                description="Siswa mendapat kalkulator ilmiah mengambang selama ujian."
+                checked={allowCalculator}
+                onChange={() => setAllowCalculator(!allowCalculator)}
+              />
+              <Switch
+                id="allow-scratchpad"
+                label="Izinkan Coreta-coretan (Scratchpad)"
+                description="Siswa mendapat kanvas gambar dan catatan sementara per nomor soal."
+                checked={allowScratchpad}
+                onChange={() => setAllowScratchpad(!allowScratchpad)}
+              />
+            </div>
+            <InlineNote tone="info" title="Catatan">
+              Alat bantu hanya tampil jika diaktifkan. Data coretan disimpan sementara di perangkat siswa dan tidak masuk ke database.
+            </InlineNote>
+          </Section>
+
           {/* Token */}
           <Section
             id="token"
@@ -936,6 +973,7 @@ const SECTIONS = [
   { id: 'jadwal', label: 'Jadwal & Waktu', tone: 'sky', icon: <Clock size={13} /> },
   { id: 'kelas', label: 'Kelas', tone: 'violet', icon: <Users size={13} /> },
   { id: 'keamanan', label: 'Keamanan', tone: 'rose', icon: <ShieldCheck size={13} /> },
+  { id: 'alat', label: 'Alat Bantu', tone: 'sky', icon: <Calculator size={13} /> },
   { id: 'token', label: 'Token', tone: 'amber', icon: <KeyRound size={13} /> },
   { id: 'petunjuk', label: 'Petunjuk', tone: 'emerald', icon: <Info size={13} /> },
   { id: 'hasil', label: 'Hasil', tone: 'emerald', icon: <BarChart3Icon /> },
