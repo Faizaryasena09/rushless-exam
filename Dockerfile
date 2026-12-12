@@ -54,8 +54,18 @@ COPY --chown=nextjs:nodejs ecosystem.config.js ./
 # Sertakan CLI operasional agar perintah `rhsls` selalu tersedia di container.
 COPY --chown=nextjs:nodejs scripts/rhsls.js ./rhsls.js
 COPY --chown=nextjs:nodejs scripts/rhsls ./rhsls
+
+# Dependency khusus CLI (standalone output tidak selalu menyertakan mysql2/ioredis).
+RUN mkdir -p /app/cli-deps && \
+    cd /app/cli-deps && \
+    npm init -y >/dev/null 2>&1 && \
+    npm install --omit=dev --no-audit --no-fund \
+      mysql2@^3.15.3 ioredis@^5.10.0 adm-zip@^0.5.16 bcryptjs@^3.0.3
+
+# Wrapper agar NODE_PATH hanya berlaku untuk rhsls, bukan server Next.js.
 RUN chmod +x /app/rhsls.js && \
-    ln -sf /app/rhsls.js /usr/local/bin/rhsls
+    printf '%s\n' '#!/bin/sh' 'NODE_PATH=/app/cli-deps/node_modules exec node /app/rhsls.js "$@"' > /usr/local/bin/rhsls && \
+    chmod 755 /usr/local/bin/rhsls
 
 # Pastikan folder public/uploads dan data HWID ada, dimiliki user runtime,
 # dan bisa ditulis. Tidak ada COPY setelah blok ini yang menimpa ownership.
