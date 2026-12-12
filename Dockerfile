@@ -51,6 +51,12 @@ COPY --from=builder --chown=nextjs:nodejs /app/.next/static ./.next/static
 # Copy ecosystem config
 COPY --chown=nextjs:nodejs ecosystem.config.js ./
 
+# Sertakan CLI operasional agar perintah `rhsls` selalu tersedia di container.
+COPY --chown=nextjs:nodejs scripts/rhsls.js ./rhsls.js
+COPY --chown=nextjs:nodejs scripts/rhsls ./rhsls
+RUN chmod +x /app/rhsls.js && \
+    ln -sf /app/rhsls.js /usr/local/bin/rhsls
+
 # Pastikan folder public/uploads dan data HWID ada, dimiliki user runtime,
 # dan bisa ditulis. Tidak ada COPY setelah blok ini yang menimpa ownership.
 RUN mkdir -p /app/public/uploads /app/data /app/data/redis && \

@@ -16,12 +16,24 @@ pipeline {
         DOCKER_IMAGE = 'rushless-exam'
         DOCKER_TAG = "latest"
 
-        // Credentials mapping
+        // Credentials mapping (DB tetap seperti sebelumnya)
         DB_HOST = credentials('RUSHLESS_DB_HOST')
         DB_USER = credentials('RUSHLESS_DB_USER')
         DB_PASSWORD = credentials('RUSHLESS_DB_PASSWORD')
         DB_NAME = credentials('RUSHLESS_DB_NAME')
         NODE_ENV = credentials('RUSHLESS_NODE_ENV')
+
+        // Kredensial non-DB dari Jenkins Credentials
+        REDIS_URL = credentials('RUSHLESS_REDIS_URL')
+        SESSION_SECRET = credentials('RUSHLESS_SESSION_SECRET')
+        SESSION_SECURE_COOKIE = credentials('RUSHLESS_SESSION_SECURE_COOKIE')
+        LICENSE_PUBLIC_KEY = credentials('RUSHLESS_LICENSE_PUBLIC_KEY')
+        LICENSE_INTERNAL_SECRET = credentials('RUSHLESS_LICENSE_INTERNAL_SECRET')
+
+        // URL internal/public di-hardcode untuk deployment ini.
+        INTERNAL_APP_URL = 'http://127.0.0.1:3000'
+        APP_URL = 'http://127.0.0.1:3000'
+        NEXT_PUBLIC_APP_URL = 'http://127.0.0.1:3000'
 
         // Kosongkan untuk memakai default Asia/Jakarta.
         // Nilai di-hardcode di sini (bukan variabel lain) supaya tidak bergantung
@@ -59,17 +71,29 @@ DB_HOST=${DB_HOST}
 DB_NAME=${DB_NAME}
 NODE_ENV=${NODE_ENV}
 REDIS_HOST=127.0.0.1
+REDIS_URL=${REDIS_URL}
+SESSION_SECRET=${SESSION_SECRET}
+SESSION_SECURE_COOKIE=${SESSION_SECURE_COOKIE}
+INTERNAL_APP_URL=${INTERNAL_APP_URL}
+APP_URL=${APP_URL}
+NEXT_PUBLIC_APP_URL=${NEXT_PUBLIC_APP_URL}
+LICENSE_PUBLIC_KEY=${LICENSE_PUBLIC_KEY}
+LICENSE_INTERNAL_SECRET=${LICENSE_INTERNAL_SECRET}
 TZ=${TZ}
 APP_TIMEZONE=${APP_TIMEZONE}
 EOF
                 # Bersihkan karakter \\r (Windows) agar tidak merusak variabel env
                 tr -d '\\r' < .env > .env.tmp && mv .env.tmp .env
-                # Bersihkan karakter \\r (Windows) yang bisa merusak NODE_ENV
-                tr -d '\\r' < .env > .env.tmp && mv .env.tmp .env
 
                 echo "--- .env ---"
-                # Sembunyikan password saat mencetak log build.
-                sed 's/^DB_PASSWORD=.*/DB_PASSWORD=***/' .env
+                # Sembunyikan semua kredensial saat mencetak log build.
+                sed \
+                  -e 's/^DB_PASSWORD=.*/DB_PASSWORD=***/' \
+                  -e 's/^SESSION_SECRET=.*/SESSION_SECRET=***/' \
+                  -e 's/^LICENSE_PUBLIC_KEY=.*/LICENSE_PUBLIC_KEY=***/' \
+                  -e 's/^LICENSE_INTERNAL_SECRET=.*/LICENSE_INTERNAL_SECRET=***/' \
+                  -e 's/^REDIS_URL=.*/REDIS_URL=***/' \
+                  .env
                 '''
             }
         }
