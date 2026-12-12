@@ -17,6 +17,10 @@ services:
       # jadi mengubah ke zona lain cukup lewat .env atau env var Coolify - tanpa rebuild.
       TZ: ${TZ:-Asia/Jakarta}
       APP_TIMEZONE: ${APP_TIMEZONE:-Asia/Jakarta}
+      # Jangan biarkan Docker mengisi HOSTNAME dengan ID container. Next.js
+      # standalone memakai HOSTNAME sebagai alamat bind; kalau bukan 0.0.0.0,
+      # cek lisensi internal lewat 127.0.0.1:3000 akan ECONNREFUSED.
+      HOSTNAME: 0.0.0.0
       # Opsional: override HWID secara eksplisit. Kosong = pakai seed/machine-id.
       HWID_ANCHOR: ${HWID_ANCHOR:-}
       HWID_DATA_DIR: /app/data

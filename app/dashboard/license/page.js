@@ -33,17 +33,20 @@ export default function LicensePage() {
 
     const fetchStatus = async () => {
         setIsLoading(true);
+        let nextStatus = null;
         try {
             const res = await fetch('/api/license');
             if (res.ok) {
                 const data = await res.json();
                 setStatus(data);
+                nextStatus = data;
             }
         } catch (error) {
             toast.error('Failed to fetch license status');
         } finally {
             setIsLoading(false);
         }
+        return nextStatus;
     };
 
     const handleGetRequestCode = async () => {
@@ -86,7 +89,12 @@ export default function LicensePage() {
                 const data = await res.json();
                 if (data.success) {
                     toast.success(t('lic_toast_upload_success'));
-                    fetchStatus();
+                    const latest = await fetchStatus();
+                    if (latest?.status === 'active') {
+                        setTimeout(() => {
+                            window.location.href = '/dashboard';
+                        }, 600);
+                    }
                 } else {
                     toast.error(data.message || t('lic_toast_upload_fail'));
                 }

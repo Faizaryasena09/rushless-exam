@@ -2,6 +2,7 @@ import fs from 'fs';
 import path from 'path';
 import { getHWID, verifyLicenseEnvelope } from './crypto';
 import { query, ensureLicenseSchema } from './db';
+import { publish, subscribe } from './redis-pubsub';
 
 const LICENSE_FILE = path.join(process.cwd(), 'license_status.json');
 
@@ -13,6 +14,7 @@ const LICENSE_FILE = path.join(process.cwd(), 'license_status.json');
 const LICENSE_CACHE_TTL_MS = Number.parseInt(process.env.LICENSE_CACHE_TTL_MS, 10) || 15000;
 const EVALUATION_CACHE_TTL_MS = 10_000;
 const LAST_SEEN_WRITE_INTERVAL_MS = 60_000;
+const LICENSE_CHANGE_CHANNEL = 'license_change';
 
 const licenseCache = {
     entry: null,
@@ -65,6 +67,22 @@ export function invalidateLicenseCache() {
     cacheGeneration += 1;
 }
 
+// PM2 berjalan dalam mode cluster. In-memory cache di worker lain tidak
+// otomatis tahu saat admin mengaktifkan lisensi. Satu event Redis cukup untuk
+// membersihkan cache di semua worker supaya aktivasi langsung terasa.
+let licenseInvalidationBound = false;
+function bindLicenseInvalidation() {
+    if (licenseInvalidationBound) return;
+    try {
+        subscribe(LICENSE_CHANGE_CHANNEL, () => {
+            invalidateLicenseCache();
+        });
+        licenseInvalidationBound = true;
+    } catch (error) {
+        console.error('[License] Failed to subscribe license invalidation:', error);
+    }
+}
+
 /**
  * Reads the local license status from the database.
  * Includes a one-time migration from license_status.json if DB is empty.
@@ -94,7 +112,7 @@ export async function getLocalLicense() {
                 const legacyData = JSON.parse(fs.readFileSync(LICENSE_FILE, 'utf8'));
                 if (legacyData && legacyData.status) {
                     // Migrate to DB
-                    await saveLocalLicense(legacyData);
+                    await saveLocalLicense(legacyData, { notify: false });
                     console.log('[License] Successfully migrated license from file to database.');
                     // Note: We don't delete the file immediately for safety, 
                     // but we will prioritize the DB from now on.
@@ -117,10 +135,19 @@ export async function getLocalLicense() {
 /**
  * Saves the license status to the database.
  */
-export async function saveLocalLicense(data) {
+export async function saveLocalLicense(data, { notify = true } = {}) {
     try {
         await ensureLicenseSchema();
         invalidateLicenseCache();
+
+        // Jangan pernah menurunkan timestamp anti-rollback. syncLicenseStore
+        // kadang membawa nilai lama dari baris DB; kalau ditulis apa adanya,
+        // perlindungan clock rollback jadi melemah.
+        const incomingLastSeen = Number(data.license_last_seen_ts);
+        const nextLastSeen = Number.isFinite(incomingLastSeen) && incomingLastSeen > 0
+            ? Math.max(incomingLastSeen, lastSeenHighWater)
+            : null;
+
         await query({
             query: `
                 INSERT INTO rhs_license (
@@ -153,11 +180,15 @@ export async function saveLocalLicense(data) {
                 data.last_check ? data.last_check.replace('T', ' ').slice(0, 19) : new Date().toISOString().slice(0, 19).replace('T', ' '),
                 data.server_status || 'offline',
                 data.hwid || null,
-                Number.isFinite(Number(data.license_last_seen_ts)) ? Number(data.license_last_seen_ts) : null
+                nextLastSeen
             ]
         });
-        lastSeenHighWater = Math.max(lastSeenHighWater, Number(data.license_last_seen_ts) || 0);
+        lastSeenHighWater = Math.max(lastSeenHighWater, nextLastSeen || 0);
         lastSeenWriteAt = Date.now();
+
+        if (notify) {
+            publish(LICENSE_CHANGE_CHANNEL, { at: Date.now() });
+        }
     } catch (error) {
         console.error('[License] Failed to save license to database:', error);
     } finally {
@@ -262,6 +293,7 @@ export function evaluateLicenseRecord(local, options = {}) {
  * Selalu memperbarui license_last_seen_ts maju saat valid.
  */
 export async function getLicenseEvaluation(options = {}) {
+    bindLicenseInvalidation();
     const now = Number.isFinite(Number(options.now)) ? Number(options.now) : Date.now();
 
     // Fast path: cache evaluasi 10 detik. Clock rollback tetap dicek pada
@@ -503,7 +535,7 @@ export async function syncLicenseStore() {
             days_left: status.days_left,
             server_status: 'offline',
             last_check: new Date().toISOString(),
-        });
+        }, { notify: false });
     }
     return status;
 }

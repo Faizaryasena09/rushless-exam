@@ -85,5 +85,10 @@ USER nextjs
 
 EXPOSE 3000
 ENV PORT 3000
+# Docker otomatis mengisi HOSTNAME dengan ID container. Next.js standalone
+# memakai env itu sebagai alamat bind, sehingga 127.0.0.1:3000 tidak listen
+# dan cek lisensi internal di proxy.js gagal ECONNREFUSED. Paksa bind ke
+# semua interface supaya self-fetch internal tetap bisa diakses.
+ENV HOSTNAME=0.0.0.0
 
 CMD ["pm2-runtime", "ecosystem.config.js"]

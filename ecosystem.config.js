@@ -61,6 +61,9 @@ module.exports = {
       env: {
         NODE_ENV: "production",
         PORT: 3000,
+        // Docker mengisi HOSTNAME dengan ID container; Next standalone akan
+        // bind ke alamat itu sehingga 127.0.0.1:3000 tidak bisa diakses.
+        HOSTNAME: "0.0.0.0",
         TZ: TZ,
         APP_TIMEZONE: APP_TIMEZONE,
         DB_POOL_SIZE: DB_POOL_SIZE,
