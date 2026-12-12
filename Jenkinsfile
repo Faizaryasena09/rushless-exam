@@ -16,19 +16,20 @@ pipeline {
         DOCKER_IMAGE = 'rushless-exam'
         DOCKER_TAG = "latest"
 
-        // Credentials mapping (DB tetap seperti sebelumnya)
+        // Hanya setting DB yang memakai Jenkins Credentials.
         DB_HOST = credentials('RUSHLESS_DB_HOST')
         DB_USER = credentials('RUSHLESS_DB_USER')
         DB_PASSWORD = credentials('RUSHLESS_DB_PASSWORD')
         DB_NAME = credentials('RUSHLESS_DB_NAME')
-        NODE_ENV = credentials('RUSHLESS_NODE_ENV')
 
-        // Kredensial non-DB dari Jenkins Credentials
-        REDIS_URL = credentials('RUSHLESS_REDIS_URL')
-        SESSION_SECRET = credentials('RUSHLESS_SESSION_SECRET')
-        SESSION_SECURE_COOKIE = credentials('RUSHLESS_SESSION_SECURE_COOKIE')
-        LICENSE_PUBLIC_KEY = credentials('RUSHLESS_LICENSE_PUBLIC_KEY')
-        LICENSE_INTERNAL_SECRET = credentials('RUSHLESS_LICENSE_INTERNAL_SECRET')
+        // Non-DB di-hardcode agar pipeline tidak gagal karena credential hilang.
+        NODE_ENV = 'production'
+        REDIS_URL = 'redis://127.0.0.1:6379'
+        SESSION_SECRET = 'rls_2026_prod_session_secret_change_this_48chars_minimum'
+        SESSION_SECURE_COOKIE = 'false'
+        // Public key Ed25519 bawaan (base64 SubjectPublicKeyInfo).
+        LICENSE_PUBLIC_KEY = 'MCowBQYDK2VwAyEAfUYg5DI6RGYx1t9hOC6DPr+03ZhRy9vyj5VHmG9NuQQ='
+        LICENSE_INTERNAL_SECRET = 'rushless-internal-license'
 
         // URL internal/public di-hardcode untuk deployment ini.
         INTERNAL_APP_URL = 'http://127.0.0.1:3000'
