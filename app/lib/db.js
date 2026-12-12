@@ -279,6 +279,115 @@ export async function ensureArchiveSchema() {
   return archiveSchemaPromise;
 }
 
+/**
+ * Migrasi idempoten untuk sistem kepemilikan hybrid Bank Soal.
+ * - Menambah flag share publik pada folder.
+ * - Membuat tabel share per-guru (view/edit).
+ * - Membuat created_by boleh NULL agar data lama tetap terbaca sebagai legacy.
+ * Hasil di-cache per proses, jadi query migrasi tidak jalan di setiap request.
+ */
+let bankSchemaPromise = null;
+
+export async function ensureBankSchema() {
+  if (!bankSchemaPromise) {
+    bankSchemaPromise = (async () => {
+      try {
+        const folderPublicColumn = await query({
+          query: "SHOW COLUMNS FROM rhs_question_bank_folders LIKE 'is_public_to_teachers'",
+        });
+        if (folderPublicColumn.length === 0) {
+          await query({
+            query: `ALTER TABLE rhs_question_bank_folders
+                    ADD COLUMN is_public_to_teachers TINYINT(1) NOT NULL DEFAULT 0`,
+          });
+        }
+
+        // Nullable dibuat opsional: beberapa versi MySQL menolak MODIFY kolom
+        // yang masih dipakai foreign key. Kalau gagal, fitur share tetap jalan;
+        // data lama yang sudah NULL tetap terbaca.
+        try {
+          const folderCreatorColumn = await query({
+            query: "SHOW COLUMNS FROM rhs_question_bank_folders LIKE 'created_by'",
+          });
+          if (folderCreatorColumn.length > 0 && folderCreatorColumn[0].Null === 'NO') {
+            await query({
+              query: 'ALTER TABLE rhs_question_bank_folders MODIFY COLUMN created_by INT NULL',
+            });
+          }
+        } catch (error) {
+          console.warn('[ensureBankSchema] created_by folder tetap NOT NULL:', error.message);
+        }
+
+        try {
+          const bankCreatorColumn = await query({
+            query: "SHOW COLUMNS FROM rhs_question_bank LIKE 'created_by'",
+          });
+          if (bankCreatorColumn.length > 0 && bankCreatorColumn[0].Null === 'NO') {
+            await query({
+              query: 'ALTER TABLE rhs_question_bank MODIFY COLUMN created_by INT NULL',
+            });
+          }
+        } catch (error) {
+          console.warn('[ensureBankSchema] created_by soal tetap NOT NULL:', error.message);
+        }
+
+        await query({
+          query: `CREATE TABLE IF NOT EXISTS rhs_bank_folder_shares (
+            id INT AUTO_INCREMENT PRIMARY KEY,
+            folder_id INT NOT NULL,
+            shared_with_user_id INT NOT NULL,
+            can_edit TINYINT(1) NOT NULL DEFAULT 0,
+            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            UNIQUE KEY uniq_bank_folder_share (folder_id, shared_with_user_id),
+            INDEX idx_bank_share_user (shared_with_user_id),
+            FOREIGN KEY (folder_id) REFERENCES rhs_question_bank_folders(id) ON DELETE CASCADE,
+            FOREIGN KEY (shared_with_user_id) REFERENCES rhs_users(id) ON DELETE CASCADE
+          ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
+        });
+
+        return true;
+      } catch (error) {
+        console.error('[ensureBankSchema] Gagal menyiapkan skema Bank Soal:', error.message);
+        return false;
+      }
+    })();
+  }
+  return bankSchemaPromise;
+}
+
+/**
+ * Migrasi idempoten tabel lisensi: kolom HWID dan timestamp anti-rollback.
+ */
+let licenseSchemaPromise = null;
+
+export async function ensureLicenseSchema() {
+  if (!licenseSchemaPromise) {
+    licenseSchemaPromise = (async () => {
+      try {
+        const columns = await query({ query: 'SHOW COLUMNS FROM rhs_license' });
+        const names = new Set(columns.map((column) => column.Field));
+
+        if (!names.has('hwid')) {
+          await query({
+            query: 'ALTER TABLE rhs_license ADD COLUMN hwid VARCHAR(255) NULL',
+          });
+        }
+        if (!names.has('license_last_seen_ts')) {
+          await query({
+            query: 'ALTER TABLE rhs_license ADD COLUMN license_last_seen_ts BIGINT NULL',
+          });
+        }
+
+        return true;
+      } catch (error) {
+        console.error('[ensureLicenseSchema] Gagal menyiapkan skema lisensi:', error.message);
+        return false;
+      }
+    })();
+  }
+  return licenseSchemaPromise;
+}
+
 // Function to execute a transaction with automatic deadlock retry
 export async function transaction(callback, retries = 3) {
   for (let i = 0; i < retries; i++) {
@@ -705,7 +814,9 @@ export async function setupDatabase() {
                  expiry VARCHAR(50),
                  signature TEXT,
                  last_check TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-                 server_status VARCHAR(50) DEFAULT 'offline'
+                 server_status VARCHAR(50) DEFAULT 'offline',
+                 hwid VARCHAR(255) NULL,
+                 license_last_seen_ts BIGINT NULL
              )
          `);
      console.log('Table "rhs_license" created or already exists.');

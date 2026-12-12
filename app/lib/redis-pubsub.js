@@ -1,5 +1,6 @@
 import Redis from 'ioredis';
-import redis from './redis';
+import redis, { isRedisReady } from './redis';
+import { recordInfraError } from './log-fallback';
 
 const globalForSub = global;
 let subscriber = null;
@@ -12,7 +13,9 @@ function getSubscriber() {
     host: process.env.REDIS_HOST || '127.0.0.1',
     port: process.env.REDIS_PORT || 6379,
     password: process.env.REDIS_PASSWORD || undefined,
-    retryStrategy: (times) => Math.min(times * 50, 2000),
+    connectTimeout: 5000,
+    commandTimeout: 3000,
+    retryStrategy: (times) => Math.min(times * 100, 5000),
   };
 
   if (process.env.NODE_ENV === 'production') {
@@ -24,9 +27,18 @@ function getSubscriber() {
     subscriber = globalForSub.redisPubSub;
   }
 
+  let lastErrorAt = 0;
   subscriber.on('error', (err) => {
     if (process.env.NODE_ENV !== 'production') {
       console.warn('Redis PubSub error (non-fatal):', err.message);
+      return;
+    }
+    // Di produksi error pubsub sebelumnya senyap. Catat dengan throttle agar
+    // tidak membanjiri file infra saat Redis benar-benar tumbang.
+    const now = Date.now();
+    if (now - lastErrorAt > 30000) {
+      recordInfraError('redis-pubsub', err, { note: 'PubSub error (non-fatal, fallback ke DB polling)' });
+      lastErrorAt = now;
     }
   });
 
@@ -74,8 +86,15 @@ export function unsubscribe(channel, handler) {
 }
 
 export function publish(channel, data) {
+  // Jangan menyentuh Redis jika belum ready: publish bersifat best-effort dan
+  // consumer tetap punya fallback polling DB.
+  if (!isRedisReady()) return;
   try {
-    redis.publish(channel, JSON.stringify(data));
+    // await di dalam try/catch: rejection tidak menjadi UnhandledPromiseRejection.
+    const pending = redis.publish(channel, JSON.stringify(data));
+    if (pending && typeof pending.catch === 'function') {
+      pending.catch(() => {});
+    }
   } catch (e) {
     // Redis not ready — silent fallback (DB polling handles it)
   }

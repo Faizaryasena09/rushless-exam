@@ -29,9 +29,20 @@ __pycache__/
 # production
 /build
 
+# runtime data & HWID seed
+/data/
+
 # misc
 .DS_Store
 *.pem
+
+# license issuer & license files (private key must never be committed)
+tools/license-gen/
+tools/license-gen/issued/
+*.rhslcs
+*.db
+*.sqlite
+*.sqlite3
 
 # debug
 npm-debug.log*

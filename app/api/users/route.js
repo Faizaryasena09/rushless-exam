@@ -2,10 +2,23 @@ import { NextResponse } from 'next/server';
 import { getIronSession } from 'iron-session';
 import { cookies } from 'next/headers';
 import { sessionOptions } from '@/app/lib/session';
-import { query } from '@/app/lib/db';
+import { query, transaction } from '@/app/lib/db';
 import redis, { isRedisReady } from '@/app/lib/redis';
 import bcrypt from 'bcryptjs';
 import { logFromRequest, getClientIP } from '@/app/lib/logger';
+import { getLicenseEvaluation, evaluateUserLimit } from '@/app/lib/license';
+
+const QUOTA_LOCK_NAME = 'rhs_users_quota';
+
+function quotaMessage(limit) {
+  if (limit.mode === 'unlicensed') {
+    return 'Mode belum dilisensi hanya mendukung maksimal 2 pengguna. Aktifkan lisensi untuk menambah pengguna.';
+  }
+  if (limit.mode && limit.mode !== 'active') {
+    return 'Lisensi tidak aktif atau bermasalah. Aktifkan lisensi valid untuk menambah pengguna.';
+  }
+  return `Kuota pengguna lisensi sudah penuh (${limit.current}/${limit.limit}).`;
+}
 
 async function getAdminSession(request) {
   const cookieStore = await cookies();
@@ -76,15 +89,63 @@ export async function POST(request) {
     if (!username || !password || !role) {
       return NextResponse.json({ message: 'Username, password, and role are required' }, { status: 400 });
     }
+
+    const evaluation = await getLicenseEvaluation();
     const hashedPassword = await bcrypt.hash(password, 10);
-    const result = await query({
-      query: 'INSERT INTO rhs_users (username, name, password, role, class_id) VALUES (?, ?, ?, ?, ?)',
-      values: [username, name || null, hashedPassword, role, class_id],
-    });
+
+    let insertId;
+    try {
+      insertId = await transaction(async (txQuery) => {
+        const lockRows = await txQuery({
+          query: 'SELECT GET_LOCK(?, 10) AS locked',
+          values: [QUOTA_LOCK_NAME],
+        });
+        if (Number(lockRows?.[0]?.locked) !== 1) {
+          const err = new Error('Gagal memperoleh lock kuota user.');
+          err.code = 'QUOTA_LOCK_FAILED';
+          throw err;
+        }
+
+        try {
+          const totalRows = await txQuery({ query: 'SELECT COUNT(*) AS count FROM rhs_users' });
+          const studentRows = await txQuery({ query: "SELECT COUNT(*) AS count FROM rhs_users WHERE role = 'student'" });
+          const limit = evaluateUserLimit(evaluation, {
+            totalUsers: Number(totalRows?.[0]?.count) || 0,
+            students: Number(studentRows?.[0]?.count) || 0,
+            additionalCount: 1,
+            role,
+          });
+
+          if (!limit.allowed) {
+            const err = new Error(quotaMessage(limit));
+            err.code = 'QUOTA_EXCEEDED';
+            err.limit = limit;
+            throw err;
+          }
+
+          const result = await txQuery({
+            query: 'INSERT INTO rhs_users (username, name, password, role, class_id) VALUES (?, ?, ?, ?, ?)',
+            values: [username, name || null, hashedPassword, role, class_id],
+          });
+          return result.insertId;
+        } finally {
+          await txQuery({ query: 'SELECT RELEASE_LOCK(?)', values: [QUOTA_LOCK_NAME] }).catch(() => {});
+        }
+      });
+    } catch (error) {
+      if (error.code === 'QUOTA_EXCEEDED') {
+        return NextResponse.json({
+          message: error.message,
+          code: 'LICENSE_REQUIRED',
+          ...error.limit,
+        }, { status: 403 });
+      }
+      throw error;
+    }
 
     logFromRequest(request, session, 'USER_CREATE', 'info', { targetUser: username, role });
 
-    return NextResponse.json({ id: result.insertId, username, name, role, class_id }, { status: 201 });
+    return NextResponse.json({ id: insertId, username, name, role, class_id }, { status: 201 });
   } catch (error) {
     return NextResponse.json({ message: 'Failed to create user', error: error.message }, { status: 500 });
   }
@@ -101,6 +162,15 @@ export async function PUT(request) {
     if (!id || !username || !role) {
       return NextResponse.json({ message: 'ID, username, and role are required' }, { status: 400 });
     }
+
+    const existingRows = await query({
+      query: 'SELECT role FROM rhs_users WHERE id = ?',
+      values: [id],
+    });
+    if (existingRows.length === 0) {
+      return NextResponse.json({ message: 'User not found' }, { status: 404 });
+    }
+    const roleChangedToStudent = role === 'student' && existingRows[0].role !== 'student';
 
     let q = 'UPDATE rhs_users SET username = ?, name = ?, role = ?, class_id = ?';
     const values = [username, name || null, role, class_id];
@@ -124,7 +194,53 @@ export async function PUT(request) {
     q += ' WHERE id = ?';
     values.push(id);
 
-    await query({ query: q, values });
+    if (roleChangedToStudent) {
+      const evaluation = await getLicenseEvaluation();
+      try {
+        await transaction(async (txQuery) => {
+          const lockRows = await txQuery({
+            query: 'SELECT GET_LOCK(?, 10) AS locked',
+            values: [QUOTA_LOCK_NAME],
+          });
+          if (Number(lockRows?.[0]?.locked) !== 1) {
+            const err = new Error('Gagal memperoleh lock kuota user.');
+            err.code = 'QUOTA_LOCK_FAILED';
+            throw err;
+          }
+
+          try {
+            const totalRows = await txQuery({ query: 'SELECT COUNT(*) AS count FROM rhs_users' });
+            const studentRows = await txQuery({ query: "SELECT COUNT(*) AS count FROM rhs_users WHERE role = 'student'" });
+            const limit = evaluateUserLimit(evaluation, {
+              totalUsers: Number(totalRows?.[0]?.count) || 0,
+              students: Number(studentRows?.[0]?.count) || 0,
+              additionalCount: 1,
+              role: 'student',
+            });
+            if (!limit.allowed) {
+              const err = new Error(quotaMessage(limit));
+              err.code = 'QUOTA_EXCEEDED';
+              err.limit = limit;
+              throw err;
+            }
+            await txQuery({ query: q, values });
+          } finally {
+            await txQuery({ query: 'SELECT RELEASE_LOCK(?)', values: [QUOTA_LOCK_NAME] }).catch(() => {});
+          }
+        });
+      } catch (error) {
+        if (error.code === 'QUOTA_EXCEEDED') {
+          return NextResponse.json({
+            message: error.message,
+            code: 'LICENSE_REQUIRED',
+            ...error.limit,
+          }, { status: 403 });
+        }
+        throw error;
+      }
+    } else {
+      await query({ query: q, values });
+    }
 
     if (isRedisReady()) {
       const normalizedUsername = username.toLowerCase();

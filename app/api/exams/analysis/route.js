@@ -5,6 +5,7 @@ import { sessionOptions } from '@/app/lib/session';
 import { MATRIX_TYPE, normalizeMatrixItems, getMatrixKeys } from '@/app/lib/matrix';
 import { query } from '@/app/lib/db';
 import { validateUserSession } from '@/app/lib/auth';
+import { assertActiveLicense } from '@/app/lib/license-guard';
 
 async function getSession() {
   const cookieStore = await cookies();
@@ -17,6 +18,9 @@ export async function GET(request) {
   if (!session.user || !await validateUserSession(session)) {
     return NextResponse.json({ message: 'Unauthorized' }, { status: 401 });
   }
+
+  const licenseBlock = await assertActiveLicense();
+  if (licenseBlock) return licenseBlock;
 
   const { searchParams } = new URL(request.url);
   const attemptId = searchParams.get('attempt_id');

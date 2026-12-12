@@ -2624,13 +2624,24 @@ export default function ManageQuestionsPage() {
                     onClose={() => setIsBankExportOpen(false)}
                     onSelect={async (folderId) => {
                         try {
-                            const res = await fetch('/api/bank/export-exam', {
+                            const questionIds = questions.map(q => q.id);
+                            if (questionIds.length === 0) {
+                                throw new Error('Belum ada soal untuk disimpan ke Bank Soal.');
+                            }
+
+                            const res = await fetch('/api/bank/transfer', {
                                 method: 'POST',
                                 headers: { 'Content-Type': 'application/json' },
-                                body: JSON.stringify({ exam_id: examId, folder_id: folderId }),
+                                body: JSON.stringify({
+                                    mode: 'exam_to_bank',
+                                    examId,
+                                    folderId,
+                                    questionIds,
+                                }),
                             });
-                            if (!res.ok) throw new Error((await res.json()).message || 'Export to bank failed');
-                            toast.success('Seluruh soal berhasil disimpan ke Bank Soal.');
+                            const data = await res.json();
+                            if (!res.ok) throw new Error(data.message || 'Export to bank failed');
+                            toast.success(data.message || 'Seluruh soal berhasil disimpan ke Bank Soal.');
                             setIsBankExportOpen(false);
                         } catch (err) {
                             toast.error('Gagal menyimpan: ' + err.message);

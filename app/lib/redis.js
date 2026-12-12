@@ -5,11 +5,21 @@ const redisConfig = {
     host: process.env.REDIS_HOST || '127.0.0.1',
     port: process.env.REDIS_PORT || 6379,
     password: process.env.REDIS_PASSWORD || undefined,
+    // Batas waktu membuka koneksi: jangan biarkan proses menggantung saat host
+    // Redis tidak merespons.
+    connectTimeout: 5000,
+    // Batas waktu per perintah: perintah yang macet akan gagal (reject) dan
+    // otomatis jatuh ke jalur fallback MySQL/disk, bukan menggantung request.
+    commandTimeout: 3000,
     retryStrategy: (times) => {
-        const delay = Math.min(times * 50, 2000);
-        return delay;
+        // Reconnect berkala dengan backoff wajar (maks. 5 detik), tanpa henti.
+        return Math.min(times * 100, 5000);
     },
-    maxRetriesPerRequest: null,
+    // Fail-fast: hanya 2 percobaan per perintah sebelum menyerah ke fallback.
+    maxRetriesPerRequest: 2,
+    // Jangan menumpuk perintah saat belum `ready`: lebih baik reject cepat agar
+    // request API tidak menunggu dan langsung memakai fallback.
+    enableOfflineQueue: false,
 };
 
 let redis;

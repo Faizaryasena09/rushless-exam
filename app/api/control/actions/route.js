@@ -7,6 +7,8 @@ import { archiveTempAnswers } from '@/app/lib/temp-archive';
 import { publish } from '@/app/lib/redis-pubsub';
 import { logActivity, logFromRequest } from '@/app/lib/logger';
 import redis, { isRedisReady } from '@/app/lib/redis';
+import { validateUserSession } from '@/app/lib/auth';
+import { assertActiveLicense } from '@/app/lib/license-guard';
 
 async function getSession(request) {
     const cookieStore = await cookies();
@@ -60,13 +62,49 @@ async function filterOnlineUsers(userIds) {
     return online;
 }
 
+/**
+ * Teacher hanya boleh mengontrol siswa yang berada di kelas yang diampu.
+ * Relasi: rhs_users.class_id -> rhs_teacher_classes.class_id.
+ */
+async function teacherManagesUser(teacherId, userId) {
+    const rows = await query({
+        query: `
+            SELECT 1 FROM rhs_users u
+            INNER JOIN rhs_teacher_classes tc ON tc.class_id = u.class_id
+            WHERE u.id = ? AND tc.teacher_id = ?
+            LIMIT 1
+        `,
+        values: [userId, teacherId],
+    });
+    return rows.length > 0;
+}
+
+/**
+ * Teacher hanya boleh mengontrol attempt milik siswa di kelas yang diampu.
+ */
+async function teacherManagesAttempt(teacherId, attemptId) {
+    const rows = await query({
+        query: `
+            SELECT 1 FROM rhs_exam_attempts ea
+            INNER JOIN rhs_users u ON u.id = ea.user_id
+            INNER JOIN rhs_teacher_classes tc ON tc.class_id = u.class_id
+            WHERE ea.id = ? AND tc.teacher_id = ?
+            LIMIT 1
+        `,
+        values: [attemptId, teacherId],
+    });
+    return rows.length > 0;
+}
+
 export async function POST(request) {
     const session = await getSession(request);
 
-    if (!session.user || !['admin', 'teacher'].includes(session.user.roleName)) {
+    if (!session.user || !['admin', 'teacher'].includes(session.user.roleName) || !await validateUserSession(session)) {
         return NextResponse.json({ message: 'Unauthorized' }, { status: 401 });
     }
 
+    const licenseBlock = await assertActiveLicense();
+    if (licenseBlock) return licenseBlock;
 
     try {
         const payload = await request.json();
@@ -74,6 +112,43 @@ export async function POST(request) {
 
         if (!userId && !attemptId && action !== 'add_time_batch' && action !== 'refresh_exams_all') {
             return NextResponse.json({ message: 'Missing parameters' }, { status: 400 });
+        }
+
+        // Scoping teacher: semua target harus berada di kelas yang diampu.
+        // Admin bebas menjalankan semua aksi seperti semula.
+        if (session.user.roleName === 'teacher') {
+            const teacherId = session.user.id;
+            const forbidden = () => NextResponse.json(
+                { message: 'Forbidden: target di luar kelas/ujian yang Anda ampu.' },
+                { status: 403 }
+            );
+
+            // Aksi global menyentuh semua siswa -> hanya untuk admin.
+            if (action === 'force_submit_all' || action === 'refresh_exams_all') {
+                return forbidden();
+            }
+
+            if (action === 'add_time_batch') {
+                const attemptIds = Array.isArray(payload.attemptIds) ? payload.attemptIds : [];
+                for (const id of attemptIds) {
+                    if (!await teacherManagesAttempt(teacherId, id)) return forbidden();
+                }
+            } else if (['reset_exam', 'delete_attempt', 'add_time', 'unlock_exam'].includes(action)) {
+                if (attemptId && !await teacherManagesAttempt(teacherId, attemptId)) {
+                    return forbidden();
+                }
+            } else if (action === 'force_submit') {
+                if (attemptId && !await teacherManagesAttempt(teacherId, attemptId)) {
+                    return forbidden();
+                }
+                if (userId && !await teacherManagesUser(teacherId, userId)) {
+                    return forbidden();
+                }
+            } else if (['force_logout', 'lock_login', 'refresh_exams'].includes(action)) {
+                if (userId && !await teacherManagesUser(teacherId, userId)) {
+                    return forbidden();
+                }
+            }
         }
 
         switch (action) {

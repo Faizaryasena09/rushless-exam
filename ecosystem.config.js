@@ -72,7 +72,7 @@ module.exports = {
     {
       name: "redis-server",
       script: "redis-server",
-      args: "--bind 127.0.0.1 --save '' --appendonly no",
+      args: "--bind 127.0.0.1 --dir /app/data/redis --save '' --appendonly yes --appendfsync everysec",
       exec_mode: "fork",
     },
   ],

@@ -5,6 +5,7 @@ import { sessionOptions } from '@/app/lib/session';
 import { query } from '@/app/lib/db';
 import { formatDateTime as formatDateTimeIn, DEFAULT_TIMEZONE } from '@/app/lib/timezone';
 import { logFromRequest } from '@/app/lib/logger';
+import { assertActiveLicense } from '@/app/lib/license-guard';
 import * as XLSX from 'xlsx';
 
 async function getSession() {
@@ -17,6 +18,9 @@ export async function GET(request) {
     if (!session.user || session.user.roleName === 'student') {
         return NextResponse.json({ message: 'Unauthorized' }, { status: 401 });
     }
+
+    const licenseBlock = await assertActiveLicense();
+    if (licenseBlock) return licenseBlock;
 
     const { searchParams } = new URL(request.url);
     const examId = searchParams.get('exam_id');

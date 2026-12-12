@@ -9,10 +9,76 @@ import { recalculateExamScores, distributeExamPoints, invalidateExamCache, getEx
 import { logFromRequest } from '@/app/lib/logger';
 import { MATRIX_TYPE, normalizeMatrixItems } from '@/app/lib/matrix';
 import redis, { isRedisReady } from '@/app/lib/redis';
+import { assertActiveLicense } from '@/app/lib/license-guard';
 
 async function getSession(request) {
   const cookieStore = await cookies();
   return await getIronSession(cookieStore, sessionOptions);
+}
+
+// Validasi examId: harus bilangan bulat positif.
+function parseExamId(raw) {
+  if (raw === undefined || raw === null) return null;
+  const str = String(raw).trim();
+  if (!/^\d+$/.test(str)) return null;
+  const value = Number.parseInt(str, 10);
+  return Number.isInteger(value) && value > 0 ? value : null;
+}
+
+/**
+ * Teacher boleh mengakses ujian jika ada kelas ujian (rhs_exam_classes)
+ * yang juga diampu guru tersebut (rhs_teacher_classes).
+ * Catatan: tabel rhs_exams TIDAK memiliki kolom created_by, jadi kepemilikan
+ * ditentukan lewat relasi kelas guru — sama seperti app/lib/exams.js.
+ */
+async function teacherOwnsExam(teacherId, examId) {
+  const rows = await query({
+    query: `
+      SELECT 1 FROM rhs_exams e
+      WHERE e.id = ?
+        AND EXISTS (
+          SELECT 1 FROM rhs_exam_classes ec
+          INNER JOIN rhs_teacher_classes tc ON ec.class_id = tc.class_id
+          WHERE ec.exam_id = e.id AND tc.teacher_id = ?
+        )
+      LIMIT 1
+    `,
+    values: [examId, teacherId],
+  });
+  return rows.length > 0;
+}
+
+/**
+ * Student boleh mengakses soal jika:
+ *  - punya attempt in_progress pada ujian itu, ATAU
+ *  - ujian ditugaskan ke kelasnya dan ujian tidak disembunyikan/diarsipkan.
+ */
+async function studentCanAccessExam(userId, classId, examId) {
+  const activeAttempt = await query({
+    query: `
+      SELECT 1 FROM rhs_exam_attempts
+      WHERE user_id = ? AND exam_id = ? AND status = 'in_progress'
+      LIMIT 1
+    `,
+    values: [userId, examId],
+  });
+  if (activeAttempt.length > 0) return true;
+
+  if (!classId) return false;
+
+  const assigned = await query({
+    query: `
+      SELECT 1 FROM rhs_exams e
+      INNER JOIN rhs_exam_classes ec ON e.id = ec.exam_id
+      WHERE e.id = ?
+        AND ec.class_id = ?
+        AND e.is_hidden = FALSE
+        AND COALESCE(e.is_archived, FALSE) = FALSE
+      LIMIT 1
+    `,
+    values: [examId, classId],
+  });
+  return assigned.length > 0;
 }
 
 // GET handler to fetch all questions for an exam, with shuffling logic
@@ -23,11 +89,29 @@ export async function GET(request) {
     return NextResponse.json({ message: 'Unauthorized' }, { status: 401 });
   }
 
+  const licenseBlock = await assertActiveLicense();
+  if (licenseBlock) return licenseBlock;
+
   const { searchParams } = new URL(request.url);
   const examId = searchParams.get('examId') || searchParams.get('exam_id');
+  const examIdNum = parseExamId(examId);
 
-  if (!examId) {
+  if (examIdNum === null) {
     return NextResponse.json({ message: 'Exam ID is required' }, { status: 400 });
+  }
+
+  // Otorisasi berdasarkan role.
+  const role = session.user.roleName;
+  if (role === 'teacher') {
+    if (!await teacherOwnsExam(session.user.id, examIdNum)) {
+      return NextResponse.json({ message: 'Forbidden: ujian bukan milik Anda' }, { status: 403 });
+    }
+  } else if (role === 'student') {
+    if (!await studentCanAccessExam(session.user.id, session.user.class_id, examIdNum)) {
+      return NextResponse.json({ message: 'Forbidden: ujian tidak tersedia untuk Anda' }, { status: 403 });
+    }
+  } else if (role !== 'admin') {
+    return NextResponse.json({ message: 'Forbidden' }, { status: 403 });
   }
 
   try {
@@ -161,9 +245,12 @@ export async function GET(request) {
 // POST handler to add a new question (Admin/Teacher Only)
 export async function POST(request) {
   const session = await getSession(request);
-  if (!session.user || !['admin', 'teacher'].includes(session.user.roleName)) {
+  if (!session.user || !['admin', 'teacher'].includes(session.user.roleName) || !await validateUserSession(session)) {
     return NextResponse.json({ message: 'Unauthorized' }, { status: 401 });
   }
+
+  const licenseBlock = await assertActiveLicense();
+  if (licenseBlock) return licenseBlock;
 
   try {
     const { examId, questionText, options, correctOption, questionType, points, scoringStrategy, scoringMetadata, matrixItems } = await request.json();
@@ -171,10 +258,19 @@ export async function POST(request) {
       return NextResponse.json({ message: 'Missing required fields' }, { status: 400 });
     }
 
+    const examIdNum = parseExamId(examId);
+    if (examIdNum === null) {
+      return NextResponse.json({ message: 'Invalid exam ID' }, { status: 400 });
+    }
+
+    if (session.user.roleName === 'teacher' && !await teacherOwnsExam(session.user.id, examIdNum)) {
+      return NextResponse.json({ message: 'Forbidden: ujian bukan milik Anda' }, { status: 403 });
+    }
+
     const result = await query({
       query: 'INSERT INTO rhs_exam_questions (exam_id, question_text, options, matrix_items, correct_option, question_type, points, scoring_strategy, scoring_metadata) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
       values: [
-        examId,
+        examIdNum,
         questionText,
         JSON.stringify(options || {}),
         questionType === MATRIX_TYPE ? JSON.stringify(normalizeMatrixItems(matrixItems)) : null,
@@ -187,24 +283,24 @@ export async function POST(request) {
     });
 
     // Invalidate Redis Cache IMMEDIATELY after update
-    await invalidateExamCache(examId);
+    await invalidateExamCache(examIdNum);
 
     const examSettings = await query({
       query: 'SELECT auto_distribute FROM rhs_exams WHERE id = ?',
-      values: [examId],
+      values: [examIdNum],
     });
 
     if (examSettings.length > 0 && examSettings[0].auto_distribute) {
-      await distributeExamPoints(examId);
+      await distributeExamPoints(examIdNum);
     }
 
-    await recalculateExamScores(examId);
+    await recalculateExamScores(examIdNum);
 
     // Invalidate Redis Cache
-    await invalidateExamCache(examId);
+    await invalidateExamCache(examIdNum);
 
     logFromRequest(request, session, 'QUESTION_CREATE', 'info', {
-      examId,
+      examId: examIdNum,
       questionId: result.insertId,
       questionType: questionType || 'multiple_choice'
     });
@@ -218,9 +314,12 @@ export async function POST(request) {
 // DELETE handler to remove a question (Admin/Teacher Only)
 export async function DELETE(request) {
   const session = await getSession(request);
-  if (!session.user || !['admin', 'teacher'].includes(session.user.roleName)) {
+  if (!session.user || !['admin', 'teacher'].includes(session.user.roleName) || !await validateUserSession(session)) {
     return NextResponse.json({ message: 'Unauthorized' }, { status: 401 });
   }
+
+  const licenseBlock = await assertActiveLicense();
+  if (licenseBlock) return licenseBlock;
 
   try {
     const { id } = await request.json();
@@ -228,11 +327,20 @@ export async function DELETE(request) {
       return NextResponse.json({ message: 'Question ID is required' }, { status: 400 });
     }
 
-    // Get examId before deleting
+    // Get examId BEFORE deleting (dipakai untuk otorisasi + recalculate).
     const qData = await query({
       query: 'SELECT exam_id FROM rhs_exam_questions WHERE id = ?',
       values: [id],
     });
+
+    if (qData.length === 0) {
+      return NextResponse.json({ message: 'Question not found' }, { status: 404 });
+    }
+
+    const examId = qData[0].exam_id;
+    if (session.user.roleName === 'teacher' && !await teacherOwnsExam(session.user.id, examId)) {
+      return NextResponse.json({ message: 'Forbidden: ujian bukan milik Anda' }, { status: 403 });
+    }
 
     const result = await query({
       query: 'DELETE FROM rhs_exam_questions WHERE id = ?',
@@ -243,26 +351,22 @@ export async function DELETE(request) {
       return NextResponse.json({ message: 'Question not found' }, { status: 404 });
     }
 
-    if (qData.length > 0) {
-      const examId = qData[0].exam_id;
+    // Invalidate Redis Cache IMMEDIATELY after update
+    await invalidateExamCache(examId);
 
-      // Invalidate Redis Cache IMMEDIATELY after update
-      await invalidateExamCache(examId);
+    const examSettings = await query({
+      query: 'SELECT auto_distribute FROM rhs_exams WHERE id = ?',
+      values: [examId],
+    });
 
-      const examSettings = await query({
-        query: 'SELECT auto_distribute FROM rhs_exams WHERE id = ?',
-        values: [examId],
-      });
-
-      if (examSettings.length > 0 && examSettings[0].auto_distribute) {
-        await distributeExamPoints(examId);
-      }
-      await recalculateExamScores(examId);
+    if (examSettings.length > 0 && examSettings[0].auto_distribute) {
+      await distributeExamPoints(examId);
     }
+    await recalculateExamScores(examId);
 
     logFromRequest(request, session, 'QUESTION_DELETE', 'warn', {
       questionId: id,
-      examId: qData[0]?.exam_id || null
+      examId: examId || null
     });
 
     return NextResponse.json({ message: 'Question deleted successfully' });
@@ -274,9 +378,12 @@ export async function DELETE(request) {
 // PUT handler to update a question (Admin/Teacher Only)
 export async function PUT(request) {
   const session = await getSession(request);
-  if (!session.user || !['admin', 'teacher'].includes(session.user.roleName)) {
+  if (!session.user || !['admin', 'teacher'].includes(session.user.roleName) || !await validateUserSession(session)) {
     return NextResponse.json({ message: 'Unauthorized' }, { status: 401 });
   }
+
+  const licenseBlock = await assertActiveLicense();
+  if (licenseBlock) return licenseBlock;
 
   try {
     const { id, questionText, options, correctOption, questionType, points, scoringStrategy, scoringMetadata, matrixItems } = await request.json();
@@ -284,11 +391,20 @@ export async function PUT(request) {
       return NextResponse.json({ message: 'Missing required fields' }, { status: 400 });
     }
 
-    // Get examId to recalculate scores
+    // Resolve examId dari record soal di DB (jangan percaya body).
     const qData = await query({
       query: 'SELECT exam_id FROM rhs_exam_questions WHERE id = ?',
       values: [id],
     });
+
+    if (qData.length === 0) {
+      return NextResponse.json({ message: 'Question not found' }, { status: 404 });
+    }
+
+    const examId = qData[0].exam_id;
+    if (session.user.roleName === 'teacher' && !await teacherOwnsExam(session.user.id, examId)) {
+      return NextResponse.json({ message: 'Forbidden: ujian bukan milik Anda' }, { status: 403 });
+    }
 
     const result = await query({
       query: 'UPDATE rhs_exam_questions SET question_text = ?, options = ?, matrix_items = ?, correct_option = ?, question_type = ?, points = ?, scoring_strategy = ?, scoring_metadata = ? WHERE id = ?',
@@ -309,26 +425,22 @@ export async function PUT(request) {
       return NextResponse.json({ message: 'Question not found' }, { status: 404 });
     }
 
-    if (qData.length > 0) {
-      const examId = qData[0].exam_id;
+    // Invalidate Redis Cache IMMEDIATELY after update
+    await invalidateExamCache(examId);
 
-      // Invalidate Redis Cache IMMEDIATELY after update
-      await invalidateExamCache(examId);
+    const examSettings = await query({
+      query: 'SELECT auto_distribute FROM rhs_exams WHERE id = ?',
+      values: [examId],
+    });
 
-      const examSettings = await query({
-        query: 'SELECT auto_distribute FROM rhs_exams WHERE id = ?',
-        values: [examId],
-      });
-
-      if (examSettings.length > 0 && examSettings[0].auto_distribute) {
-        await distributeExamPoints(examId);
-      }
-      await recalculateExamScores(examId);
+    if (examSettings.length > 0 && examSettings[0].auto_distribute) {
+      await distributeExamPoints(examId);
     }
+    await recalculateExamScores(examId);
 
     logFromRequest(request, session, 'QUESTION_UPDATE', 'info', {
       questionId: id,
-      examId: qData[0]?.exam_id || null,
+      examId: examId || null,
       questionType: questionType || 'multiple_choice'
     });
 

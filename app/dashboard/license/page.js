@@ -357,6 +357,22 @@ export default function LicensePage() {
                             </div>
                         )}
 
+                        <div className="pt-6 border-t border-slate-100 dark:border-slate-700 mt-6">
+                            <p className="text-xs font-bold text-slate-400 mb-2 uppercase tracking-widest">Pemakaian User</p>
+                            <p className="text-lg font-black text-slate-800 dark:text-slate-100">
+                                {status?.usage
+                                    ? (status.usage.mode === 'active'
+                                        ? `${status.usage.current}${status.usage.limit === -1 ? '' : ` / ${status.usage.limit}`} siswa`
+                                        : status.usage.mode === 'unlicensed'
+                                            ? `${status.usage.current} / 2 user (Unlicensed)`
+                                            : `0 user (Locked)`)
+                                    : '-'}
+                            </p>
+                            {status?.usage?.mode && status.usage.mode !== 'active' && (
+                                <p className="text-xs text-rose-600 dark:text-rose-400 mt-1">{status.usage.reason || 'Lisensi belum aktif'}</p>
+                            )}
+                        </div>
+
                         <div className="pt-6 border-t border-slate-100 dark:border-slate-700 mt-6 animate-in fade-in slide-in-from-bottom-2 duration-500 delay-150">
                             <p className="text-xs font-bold text-slate-400 mb-3 uppercase tracking-widest flex items-center gap-2">
                                 <Activity className="w-3 h-3" />

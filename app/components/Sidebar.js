@@ -70,10 +70,11 @@ const Icons = {
   )
 };
 
-const Sidebar = ({ sidebarOpen, setSidebarOpen }) => {
+const Sidebar = ({ sidebarOpen, setSidebarOpen, license = null }) => {
   const pathname = usePathname();
   const { t } = useLanguage();
   const { user } = useUser();
+  const licenseActive = !license || license.status === 'active';
   const [branding, setBranding] = useState({ site_name: 'Rushless Exam', site_logo: '/favicon.ico' });
   // null = mengikuti status anak menu (terbuka otomatis bila anak aktif)
   const [sectionState, setSectionState] = useState({ academic: null, exams: null });
@@ -114,19 +115,19 @@ const Sidebar = ({ sidebarOpen, setSidebarOpen }) => {
   const mainLinks = [
     { href: '/dashboard', label: t('nav_dashboard'), icon: Icons.Dashboard, roles: ['admin', 'teacher', 'student'], exact: true },
     { href: '/dashboard/users', label: t('nav_manage_users'), icon: Icons.Users, roles: ['admin'] },
-  ].filter(link => link.roles.includes(userRole));
+  ].filter(link => link.roles.includes(userRole) && (licenseActive || link.href === '/dashboard'));
 
   const academicLinks = [
     { href: '/dashboard/teachers-assignments', label: t('nav_teacher_assignments'), icon: Icons.TeacherClasses, roles: ['admin'] },
     { href: '/dashboard/subjects', label: t('nav_manage_subjects'), icon: Icons.Subjects, roles: ['admin'] },
     { href: '/dashboard/classes', label: t('nav_manage_classes'), icon: Icons.Classes, roles: ['admin'] },
     { href: '/dashboard/exams/bank-soal', label: 'Bank Soal', icon: Icons.Bank, roles: ['admin', 'teacher'] },
-  ].filter(link => !link.roles || link.roles.includes(userRole));
+  ].filter(link => licenseActive && (!link.roles || link.roles.includes(userRole)));
 
   const examSubLinks = [
     { href: '/dashboard/exams', label: t('nav_exam_list'), icon: Icons.Exams, exact: true },
     { href: '/dashboard/exams/control', label: t('nav_exam_control'), icon: Icons.Control, roles: ['admin', 'teacher'] },
-  ].filter(link => !link.roles || link.roles.includes(userRole));
+  ].filter(link => licenseActive && (!link.roles || link.roles.includes(userRole)));
 
   const adminLinks = [
     { href: '/dashboard/web-settings', label: t('nav_admin_tools'), icon: Icons.Settings, roles: ['admin'] },
@@ -136,7 +137,7 @@ const Sidebar = ({ sidebarOpen, setSidebarOpen }) => {
       icon: Icons.License,
       roles: ['admin'],
     },
-  ].filter(link => link.roles.includes(userRole));
+  ].filter(link => link.roles.includes(userRole) && (licenseActive || link.href === '/dashboard/license'));
 
   const isManager = userRole === 'admin' || userRole === 'teacher';
 

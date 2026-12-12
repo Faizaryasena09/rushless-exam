@@ -1,14 +1,33 @@
-
 import { NextResponse } from 'next/server';
 import { getIronSession } from 'iron-session';
 import { cookies } from 'next/headers';
 import { sessionOptions } from '@/app/lib/session';
 import { query } from '@/app/lib/db';
 
+const DEFAULT_REDIRECT = '/dashboard';
+
+/**
+ * Hanya izinkan path relatif internal yang diawali satu '/'.
+ * Menolak URL absolut (http://, https://), protocol-relative (//),
+ * backslash, dan karakter kontrol.
+ */
+function sanitizeRedirect(raw) {
+    if (!raw || typeof raw !== 'string') return DEFAULT_REDIRECT;
+    const value = raw.trim();
+    if (!value) return DEFAULT_REDIRECT;
+    if (!value.startsWith('/')) return DEFAULT_REDIRECT;
+    if (value.startsWith('//')) return DEFAULT_REDIRECT;
+    // Backslash & karakter kontrol (termasuk \r \n \t \0).
+    if (/[\u0000-\u001F\u007F\\]/.test(value)) return DEFAULT_REDIRECT;
+    // Tolak bentuk berprotokol (mis. "javascript:", "http:").
+    if (/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(value)) return DEFAULT_REDIRECT;
+    return value;
+}
+
 export async function GET(request) {
     const { searchParams } = new URL(request.url);
     const token = searchParams.get('token');
-    const redirectUrl = searchParams.get('redirect') || '/dashboard';
+    const redirectUrl = sanitizeRedirect(searchParams.get('redirect'));
 
     if (!token) {
         return NextResponse.json({ message: 'Token is required' }, { status: 400 });
@@ -40,11 +59,24 @@ export async function GET(request) {
         });
 
         if (users.length === 0) {
+            await query({ query: 'DELETE FROM rhs_launch_tokens WHERE token = ?', values: [token] });
             return NextResponse.json({ message: 'User not found' }, { status: 404 });
         }
         const user = users[0];
 
-        // 4. Create Session
+        // 4. Konsumsi token secara atomik (single-use) SEBELUM membuat sesi.
+        //    Kalau dua request memakai token yang sama, hanya satu yang
+        //    affectedRows === 1; sisanya ditolak sehingga tidak bisa replay.
+        const consumed = await query({
+            query: 'DELETE FROM rhs_launch_tokens WHERE token = ?',
+            values: [token]
+        });
+
+        if (!consumed || consumed.affectedRows !== 1) {
+            return NextResponse.json({ message: 'Invalid or already used token' }, { status: 401 });
+        }
+
+        // 5. Create Session
         const cookieStore = await cookies();
         const session = await getIronSession(cookieStore, sessionOptions);
 
@@ -58,20 +90,13 @@ export async function GET(request) {
         };
         await session.save();
 
-        // 5. Do not invalidate the token immediately.
-        // It will expire naturally based on 'expires_at'. 
-        // This is safe and prevents issues with browser redirect loops.
-        // await query({ query: 'DELETE FROM rhs_launch_tokens WHERE token = ?', values: [token] });
-
         // 6. Redirect to Exam/Dashboard
-        // return NextResponse.redirect(new URL(redirectUrl, request.url));
-
         // IMPORTANT: explicitly create response and set cookie header from session
         // because NextResponse.redirect might sometimes interfere with cookie setting if not handled carefully in Next.js app directory ?? 
         // Actually, session.save() should set the cookie on the store, but let's make sure we return a response that Next.js respects.
 
         const response = NextResponse.redirect(new URL(redirectUrl, request.url));
-        
+
         // Explicitly sync the session cookie to the redirect response
         // This ensures compatibility with SEB's internal browser session management
         const sessionCookie = cookieStore.get(sessionOptions.cookieName);

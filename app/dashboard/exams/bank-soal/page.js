@@ -24,7 +24,9 @@ import {
   Eye,
   Check,
   CheckSquare,
-  AlertCircle
+  AlertCircle,
+  Share2,
+  Globe
 } from 'lucide-react';
 import dynamic from 'next/dynamic';
 
@@ -53,6 +55,37 @@ const QUESTION_TYPE_TONE = {
   _default: 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700',
 };
 
+function FolderAccessBadge({ folder }) {
+  const access = folder?.access || {};
+  let label = '';
+  let tone = '';
+
+  if (access.is_public) {
+    label = 'Umum';
+    tone = 'bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-900/60';
+  } else if (access.is_owner) {
+    label = 'Milik Saya';
+    tone = 'bg-indigo-50 dark:bg-indigo-950/50 text-indigo-700 dark:text-indigo-300 border-indigo-200 dark:border-indigo-900/60';
+  } else if (access.is_shared) {
+    label = 'Dibagikan';
+    tone = 'bg-sky-50 dark:bg-sky-950/50 text-sky-700 dark:text-sky-300 border-sky-200 dark:border-sky-900/60';
+  } else if (access.is_admin_owned) {
+    label = 'Bank Admin';
+    tone = 'bg-violet-50 dark:bg-violet-950/50 text-violet-700 dark:text-violet-300 border-violet-200 dark:border-violet-900/60';
+  } else if (access.is_legacy) {
+    label = 'Bank Lama';
+    tone = 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700';
+  }
+
+  if (!label) return null;
+
+  return (
+    <span className={`shrink-0 inline-flex items-center rounded-md border px-1.5 py-0.5 text-[9px] font-bold uppercase tracking-wide ${tone}`}>
+      {label}
+    </span>
+  );
+}
+
 export default function BankSoalPage() {
   const router = useRouter();
   const { t, fmt } = useLanguage();
@@ -75,6 +108,7 @@ export default function BankSoalPage() {
   const [exportScope, setExportScope] = useState('all'); // 'all', 'folder', 'selected'
   const [folderName, setFolderName] = useState('');
   const [selectedQuestionIds, setSelectedQuestionIds] = useState([]);
+  const [shareFolder, setShareFolder] = useState(null);
 
   const userRole = user?.roleName;
 
@@ -134,6 +168,11 @@ export default function BankSoalPage() {
 
   const currentFolders = useMemo(() => {
     return folders.filter(f => f.parent_id === currentFolderId);
+  }, [folders, currentFolderId]);
+
+  const currentFolderAccess = useMemo(() => {
+    if (!currentFolderId) return null;
+    return folders.find(f => Number(f.id) === Number(currentFolderId))?.access || null;
   }, [folders, currentFolderId]);
 
   const filteredQuestions = useMemo(() => {
@@ -296,7 +335,9 @@ export default function BankSoalPage() {
             <div className="flex items-center gap-2 flex-wrap">
               <button
                 onClick={() => setIsImportModalOpen(true)}
-                className="inline-flex items-center gap-2 px-3.5 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-[11px] font-bold transition-all shadow-sm shadow-emerald-300/50 dark:shadow-emerald-950/40 active:scale-95"
+                disabled={Boolean(currentFolderId && !currentFolderAccess?.can_write)}
+                title={currentFolderId && !currentFolderAccess?.can_write ? 'Folder ini hanya dapat dilihat' : 'Impor soal dari ujian'}
+                className="inline-flex items-center gap-2 px-3.5 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-[11px] font-bold transition-all shadow-sm shadow-emerald-300/50 dark:shadow-emerald-950/40 active:scale-95 disabled:opacity-50 disabled:pointer-events-none"
               >
                 <Upload className="w-4 h-4" />
                 <span className="hidden sm:inline">Impor Soal</span>
@@ -444,39 +485,59 @@ export default function BankSoalPage() {
                         <span className="shrink-0 grid place-items-center w-9 h-9 rounded-xl bg-indigo-100 dark:bg-indigo-950/60 text-indigo-600 dark:text-indigo-400 transition-all duration-200 group-hover:scale-105">
                           <Folder className="w-4.5 h-4.5 fill-current" />
                         </span>
-                        <span className="flex-1 min-w-0">
-                          <h3 className="font-bold text-sm text-slate-800 dark:text-white truncate">{folder.name}</h3>
+                        <div className="flex-1 min-w-0">
+                          <div className="flex items-center gap-1.5 min-w-0">
+                            <h3 className="font-bold text-sm text-slate-800 dark:text-white truncate">{folder.name}</h3>
+                            <FolderAccessBadge folder={folder} />
+                          </div>
                           <p className="text-[10px] text-slate-400 font-semibold truncate">
                             {folder.question_count !== undefined ? `${folder.question_count} soal` : 'Klik untuk buka'}
                           </p>
-                        </span>
+                        </div>
                       </div>
 
                       <div className="absolute top-2 right-2 flex items-center gap-0.5 opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-opacity">
-                        <button
+                        {folder.access?.can_manage_share && (
+                          <button
                             onClick={(e) => {
                               e.stopPropagation();
-                              setEditingFolder(folder);
-                              setFolderName(folder.name);
-                              setIsFolderModalOpen(true);
+                              setShareFolder(folder);
                             }}
-                            aria-label={`Ubah folder ${folder.name}`}
-                            title="Ubah Folder"
-                            className="p-1.5 text-slate-400 hover:text-amber-600 hover:bg-amber-50 dark:hover:bg-amber-950/50 rounded-lg transition-colors"
-                         >
-                            <Edit className="w-3.5 h-3.5" />
-                         </button>
-                         <button
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              handleDeleteFolder(folder.id);
-                            }}
-                            aria-label={`Hapus folder ${folder.name}`}
-                            title="Hapus Folder"
-                            className="p-1.5 text-slate-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/50 rounded-lg transition-colors"
-                         >
-                            <Trash className="w-3.5 h-3.5" />
-                         </button>
+                            aria-label={`Bagikan folder ${folder.name}`}
+                            title="Bagikan Folder"
+                            className="p-1.5 text-slate-400 hover:text-sky-600 hover:bg-sky-50 dark:hover:bg-sky-950/50 rounded-lg transition-colors"
+                          >
+                            <Share2 className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+                        {folder.access?.can_manage_share && (
+                          <>
+                            <button
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setEditingFolder(folder);
+                                setFolderName(folder.name);
+                                setIsFolderModalOpen(true);
+                              }}
+                              aria-label={`Ubah folder ${folder.name}`}
+                              title="Ubah Folder"
+                              className="p-1.5 text-slate-400 hover:text-amber-600 hover:bg-amber-50 dark:hover:bg-amber-950/50 rounded-lg transition-colors"
+                            >
+                              <Edit className="w-3.5 h-3.5" />
+                            </button>
+                            <button
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                handleDeleteFolder(folder.id);
+                              }}
+                              aria-label={`Hapus folder ${folder.name}`}
+                              title="Hapus Folder"
+                              className="p-1.5 text-slate-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/50 rounded-lg transition-colors"
+                            >
+                              <Trash className="w-3.5 h-3.5" />
+                            </button>
+                          </>
+                        )}
                       </div>
                     </div>
                   ))}
@@ -523,16 +584,18 @@ export default function BankSoalPage() {
                     )}
                   </div>
 
-                  <button
-                    onClick={() => {
-                      setEditingQuestion(null);
-                      setIsQuestionModalOpen(true);
-                    }}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-[11px] font-bold transition-all shadow-sm hover:shadow-md active:scale-95"
-                  >
-                    <Plus className="w-3.5 h-3.5" />
-                    Tambah Soal
-                  </button>
+                  {currentFolderAccess?.can_write && (
+                    <button
+                      onClick={() => {
+                        setEditingQuestion(null);
+                        setIsQuestionModalOpen(true);
+                      }}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-[11px] font-bold transition-all shadow-sm hover:shadow-md active:scale-95"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                      Tambah Soal
+                    </button>
+                  )}
                 </div>
 
                 {filteredQuestions.length === 0 ? (
@@ -561,7 +624,7 @@ export default function BankSoalPage() {
                       >
                         Bersihkan pencarian
                       </button>
-                    ) : (
+                    ) : currentFolderAccess?.can_write ? (
                       <button
                         onClick={() => {
                           setEditingQuestion(null);
@@ -572,6 +635,10 @@ export default function BankSoalPage() {
                         <Plus className="w-3.5 h-3.5" />
                         Tambah Soal Pertama
                       </button>
+                    ) : (
+                      <p className="mt-5 text-xs font-medium text-slate-400">
+                        Folder ini dibagikan sebagai lihat saja.
+                      </p>
                     )}
                   </div>
                 ) : (
@@ -653,31 +720,33 @@ export default function BankSoalPage() {
                                 <span className="text-[10px] font-medium text-slate-400 truncate">
                                   Ditambahkan {fmt.date(question.created_at)}
                                 </span>
-                                <div className="flex items-center gap-0.5 shrink-0 opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-opacity">
-                                  <button
-                                    onClick={(e) => {
-                                      e.stopPropagation();
-                                      setEditingQuestion(question);
-                                      setIsQuestionModalOpen(true);
-                                    }}
-                                    aria-label="Edit soal"
-                                    title="Edit Soal"
-                                    className="p-1.5 text-slate-400 hover:text-indigo-600 hover:bg-indigo-50 dark:hover:bg-indigo-900/30 rounded-lg transition-colors"
-                                  >
-                                    <Edit className="w-3.5 h-3.5" />
-                                  </button>
-                                  <button
-                                    onClick={(e) => {
-                                      e.stopPropagation();
-                                      handleDeleteQuestion(question.id);
-                                    }}
-                                    aria-label="Hapus soal"
-                                    title="Hapus Soal"
-                                    className="p-1.5 text-slate-400 hover:text-red-600 hover:bg-red-50 dark:hover:bg-red-900/20 rounded-lg transition-colors"
-                                  >
-                                    <Trash className="w-3.5 h-3.5" />
-                                  </button>
-                                </div>
+                                {question.can_edit && (
+                                  <div className="flex items-center gap-0.5 shrink-0 opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-opacity">
+                                    <button
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        setEditingQuestion(question);
+                                        setIsQuestionModalOpen(true);
+                                      }}
+                                      aria-label="Edit soal"
+                                      title="Edit Soal"
+                                      className="p-1.5 text-slate-400 hover:text-indigo-600 hover:bg-indigo-50 dark:hover:bg-indigo-900/30 rounded-lg transition-colors"
+                                    >
+                                      <Edit className="w-3.5 h-3.5" />
+                                    </button>
+                                    <button
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        handleDeleteQuestion(question.id);
+                                      }}
+                                      aria-label="Hapus soal"
+                                      title="Hapus Soal"
+                                      className="p-1.5 text-slate-400 hover:text-red-600 hover:bg-red-50 dark:hover:bg-red-900/20 rounded-lg transition-colors"
+                                    >
+                                      <Trash className="w-3.5 h-3.5" />
+                                    </button>
+                                  </div>
+                                )}
                               </div>
                             </div>
                           </div>
@@ -761,6 +830,18 @@ export default function BankSoalPage() {
         </form>
       </Modal>
 
+      {/* Share Modal */}
+      {shareFolder && (
+        <FolderShareModal
+          folder={shareFolder}
+          onClose={() => setShareFolder(null)}
+          onSaved={() => {
+            setShareFolder(null);
+            fetchData();
+          }}
+        />
+      )}
+
       {/* Import Modal */}
       {isImportModalOpen && (
         <BankImportModal 
@@ -835,17 +916,19 @@ export default function BankSoalPage() {
         bodyClassName="custom-scrollbar bg-slate-50/50 dark:bg-slate-950/40"
         footer={
           <div className="flex items-center justify-end gap-2">
-            <ModalButton
-              variant="secondary"
-              onClick={() => {
-                setPreviewQuestion(null);
-                setEditingQuestion(previewQuestion);
-                setIsQuestionModalOpen(true);
-              }}
-            >
-              <Edit size={15} />
-              Edit Soal
-            </ModalButton>
+            {previewQuestion?.can_edit && (
+              <ModalButton
+                variant="secondary"
+                onClick={() => {
+                  setPreviewQuestion(null);
+                  setEditingQuestion(previewQuestion);
+                  setIsQuestionModalOpen(true);
+                }}
+              >
+                <Edit size={15} />
+                Edit Soal
+              </ModalButton>
+            )}
             <ModalButton variant="primary" onClick={() => setPreviewQuestion(null)}>
               Tutup
             </ModalButton>
@@ -1053,6 +1136,145 @@ export default function BankSoalPage() {
       )}
     </div>
    );
+}
+
+function FolderShareModal({ folder, onClose, onSaved }) {
+  const [loading, setLoading] = useState(true);
+  const [saving, setSaving] = useState(false);
+  const [teachers, setTeachers] = useState([]);
+  const [isPublic, setIsPublic] = useState(false);
+  const [shareMap, setShareMap] = useState({});
+
+  useEffect(() => {
+    let cancelled = false;
+    const load = async () => {
+      setLoading(true);
+      try {
+        const res = await fetch(`/api/bank/folders/share?folder_id=${folder.id}`);
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.message || 'Gagal memuat share folder');
+        if (cancelled) return;
+        setIsPublic(Boolean(data.folder?.is_public_to_teachers));
+        setTeachers(Array.isArray(data.teachers) ? data.teachers : []);
+        const map = {};
+        (data.shares || []).forEach(item => {
+          map[item.user_id] = item.can_edit ? 'edit' : 'view';
+        });
+        setShareMap(map);
+      } catch (err) {
+        if (!cancelled) toast.error(err.message);
+      } finally {
+        if (!cancelled) setLoading(false);
+      }
+    };
+    load();
+    return () => { cancelled = true; };
+  }, [folder.id]);
+
+  const handleSave = async () => {
+    setSaving(true);
+    try {
+      const shares = Object.entries(shareMap)
+        .filter(([, value]) => value === 'view' || value === 'edit')
+        .map(([userId, value]) => ({ user_id: Number(userId), can_edit: value === 'edit' }));
+
+      const res = await fetch('/api/bank/folders/share', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          folderId: folder.id,
+          is_public_to_teachers: isPublic,
+          shares,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.message || 'Gagal menyimpan share folder');
+      toast.success('Pengaturan share disimpan');
+      onSaved();
+    } catch (err) {
+      toast.error(err.message);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <Modal
+      open
+      onClose={onClose}
+      size="md"
+      icon={Share2}
+      accent="indigo"
+      iconClass="bg-indigo-100 dark:bg-indigo-950/60 text-indigo-600 dark:text-indigo-400"
+      title="Bagikan Folder"
+      subtitle={folder.name}
+      bodyClassName="custom-scrollbar"
+      footer={
+        <div className="flex items-center justify-end gap-2">
+          <ModalButton variant="ghost" onClick={onClose}>Batal</ModalButton>
+          <ModalButton variant="primary" loading={saving} onClick={handleSave}>
+            Simpan Share
+          </ModalButton>
+        </div>
+      }
+    >
+      {loading ? (
+        <p className="py-8 text-center text-sm text-slate-400">Memuat pengaturan share…</p>
+      ) : (
+        <div className="space-y-5">
+          <label className="flex items-start gap-3 rounded-2xl border border-emerald-200 dark:border-emerald-900/60 bg-emerald-50/60 dark:bg-emerald-950/20 p-3.5 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={isPublic}
+              onChange={(e) => setIsPublic(e.target.checked)}
+              className="mt-0.5 w-4 h-4 rounded border-slate-300 text-emerald-600 focus:ring-emerald-500"
+            />
+            <span className="min-w-0">
+              <span className="flex items-center gap-1.5 text-sm font-bold text-emerald-800 dark:text-emerald-200">
+                <Globe size={14} /> Umum untuk semua guru
+              </span>
+              <span className="mt-0.5 block text-[11px] text-emerald-700/80 dark:text-emerald-300/80">
+                Semua guru dapat melihat, mengekspor, dan menyalin soal. Hanya Anda/admin yang dapat mengubah isi folder.
+              </span>
+            </span>
+          </label>
+
+          <div>
+            <p className="text-[10px] font-bold uppercase tracking-widest text-slate-400 mb-2">Bagikan ke guru tertentu</p>
+            {teachers.length === 0 ? (
+              <p className="text-xs text-slate-400">Belum ada akun guru.</p>
+            ) : (
+              <div className="max-h-64 overflow-y-auto space-y-1.5 custom-scrollbar pr-1">
+                {teachers.map(teacher => {
+                  const value = shareMap[teacher.id] || 'none';
+                  return (
+                    <div key={teacher.id} className="flex items-center gap-2 rounded-xl border border-slate-200 dark:border-slate-800 px-3 py-2">
+                      <span className="min-w-0 flex-1">
+                        <span className="block truncate text-xs font-bold text-slate-700 dark:text-slate-200">{teacher.name || teacher.username}</span>
+                        <span className="block truncate text-[10px] text-slate-400">@{teacher.username}</span>
+                      </span>
+                      <select
+                        value={value}
+                        onChange={(e) => {
+                          const next = e.target.value;
+                          setShareMap(prev => ({ ...prev, [teacher.id]: next }));
+                        }}
+                        className="shrink-0 px-2 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-[11px] font-semibold text-slate-700 dark:text-slate-200 outline-none focus:border-indigo-400"
+                      >
+                        <option value="none">Tidak dibagikan</option>
+                        <option value="view">Bisa lihat</option>
+                        <option value="edit">Bisa edit</option>
+                      </select>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+    </Modal>
+  );
 }
 
 /* ============================================================

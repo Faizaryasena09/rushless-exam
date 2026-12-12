@@ -1,16 +1,19 @@
 import { NextResponse } from 'next/server';
-import { decryptHWID, generateSignature } from '@/app/lib/crypto';
+import { decryptHWID } from '@/app/lib/crypto';
 import { getIronSession } from 'iron-session';
 import { cookies } from 'next/headers';
 import { sessionOptions } from '@/app/lib/session';
+import { validateUserSession } from '@/app/lib/auth';
+
+const MAX_REQUEST_CODE_LENGTH = 4096;
 
 export async function POST(req) {
     try {
         const cookieStore = await cookies();
         const session = await getIronSession(cookieStore, sessionOptions);
-        
-        // Ensure only admin can access these tools
-        if (!session.user || session.user.roleName !== 'admin') {
+
+        // Admin + sesi masih valid.
+        if (!session.user || session.user.roleName !== 'admin' || !await validateUserSession(session)) {
             return NextResponse.json({ message: 'Unauthorized' }, { status: 401 });
         }
 
@@ -19,40 +22,20 @@ export async function POST(req) {
 
         if (action === 'decrypt') {
             const encryptedHwid = body.data;
+            if (typeof encryptedHwid !== 'string' || encryptedHwid.length > MAX_REQUEST_CODE_LENGTH) {
+                return NextResponse.json({ success: false, message: 'Invalid encrypted data' }, { status: 400 });
+            }
             const hwid = decryptHWID(encryptedHwid);
-            if (!hwid) return NextResponse.json({ success: false, message: 'Invalid encrypted data' });
+            if (!hwid) return NextResponse.json({ success: false, message: 'Invalid encrypted data' }, { status: 400 });
             return NextResponse.json({ success: true, hwid });
         }
 
         if (action === 'generate') {
-            const { hwid, pj, emailPj, instansi, kuota, paket, expiryDate } = body;
-            
-            // 1. Generate the security signature block
-            // Use the same mapping as the user's snippet
-            const signature = generateSignature(pj, emailPj, instansi, kuota, paket, expiryDate, hwid);
-
-            // 2. Format the license file content (Match user's JSON structure)
-            const finalKuota = parseInt(kuota) === -1 ? -1 : (parseInt(kuota) || 1);
-            const finalPaket = paket || 'Basic';
-
-            const licenseData = {
-                pj: pj || 'Tanpa Nama',
-                email: emailPj || '',
-                instansi: instansi || 'General',
-                kuota: finalKuota,
-                paket: finalPaket,
-                expiry: expiryDate || 'None',
-                signature
-            };
-
-            const jsonString = JSON.stringify(licenseData, null, 2);
-            const content = Buffer.from(jsonString).toString('base64');
-            return NextResponse.json({ 
-                success: true, 
-                content,
-                license: licenseData, // Include for debug as per user snippet style
-                hwid
-            });
+            // Private key tidak boleh berada di server aplikasi.
+            return NextResponse.json({
+                success: false,
+                message: 'Penerbitan lisensi offline dilakukan di mesin issuer dengan tools/license-gen/issue_license.py.'
+            }, { status: 410 });
         }
 
         return NextResponse.json({ message: 'Invalid action' }, { status: 400 });

@@ -9,6 +9,7 @@ import { invalidateExamCache, getExamsList } from '@/app/lib/exams';
 import { ensureDeletedExamArchiveTable, archiveExamBeforeDelete } from '@/app/lib/exam-archive';
 import { ensureArchiveTable } from '@/app/lib/temp-archive';
 import { logFromRequest } from '@/app/lib/logger';
+import { assertActiveLicense } from '@/app/lib/license-guard';
 
 async function GET() {
   // Check for active session to protect the route
@@ -18,6 +19,9 @@ async function GET() {
   if (!session.user || !await validateUserSession(session)) {
     return NextResponse.json({ message: 'Unauthorized or Session Expired' }, { status: 401 });
   }
+
+  const licenseBlock = await assertActiveLicense();
+  if (licenseBlock) return licenseBlock;
 
   try {
     const exams = await getExamsList(session.user);
@@ -43,6 +47,9 @@ async function POST(request) {
   if (!session.user || (session.user.roleName !== 'admin' && session.user.roleName !== 'teacher')) {
     return NextResponse.json({ message: 'Unauthorized' }, { status: 401 });
   }
+
+  const licenseBlock = await assertActiveLicense();
+  if (licenseBlock) return licenseBlock;
 
   // 2. Get data from the request body
   const { exam_name, description, require_safe_browser, require_seb, subject_id, allowed_classes } = await request.json();
@@ -104,6 +111,9 @@ async function PUT(request) {
     return NextResponse.json({ message: 'Unauthorized' }, { status: 401 });
   }
 
+  const licenseBlock = await assertActiveLicense();
+  if (licenseBlock) return licenseBlock;
+
   const { id, exam_name, description, require_safe_browser, require_seb, subject_id } = await request.json();
 
   if (!id || !exam_name) {
@@ -153,6 +163,9 @@ async function DELETE(request) {
   if (!session.user || (session.user.roleName !== 'admin' && session.user.roleName !== 'teacher')) {
     return NextResponse.json({ message: 'Unauthorized' }, { status: 401 });
   }
+
+  const licenseBlock = await assertActiveLicense();
+  if (licenseBlock) return licenseBlock;
 
   const { searchParams } = new URL(request.url);
   const id = searchParams.get('id');

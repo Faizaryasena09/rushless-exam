@@ -11,6 +11,7 @@ import redis, { isRedisReady } from '@/app/lib/redis';
 import { publish } from '@/app/lib/redis-pubsub';
 import { invalidateExamCache } from '@/app/lib/exams';
 import { MATRIX_TYPE, isMatrixAnswerComplete } from '@/app/lib/matrix';
+import { assertActiveLicense } from '@/app/lib/license-guard';
 
 // Toleransi (detik) sebelum submit dianggap terlambat.
 // Menyerap latensi jaringan, perbedaan jam server/komputer siswa, dan delay
@@ -68,6 +69,9 @@ export async function POST(request) {
   if (!session.user || !await validateUserSession(session)) {
     return NextResponse.json({ message: 'Unauthorized' }, { status: 401 });
   }
+
+  const licenseBlock = await assertActiveLicense();
+  if (licenseBlock) return licenseBlock;
 
   try {
     const { examId, answers, attemptId, isForce } = await request.json();

@@ -14,6 +14,7 @@ export default function DashboardLayout({ children }) {
   const [sidebarOpen, setSidebarOpen] = useState(() => typeof window !== 'undefined' && window.innerWidth >= 1024);
   const [user, setUser] = useState(null);
   const [loading, setLoading] = useState(true);
+  const [license, setLicense] = useState(null);
 
   useEffect(() => {
     const isLarge = () => window.innerWidth >= 1024; // 1024px = breakpoint 'lg' Tailwind
@@ -51,6 +52,26 @@ export default function DashboardLayout({ children }) {
         console.error('Failed to fetch user session:', error);
       } finally {
         setLoading(false);
+      }
+    };
+
+    const applyLicenseStatus = (data) => {
+      setLicense(data);
+      const active = data?.status === 'active';
+      if (!active && pathname !== '/dashboard/license') {
+        window.location.href = '/dashboard/license';
+      }
+    };
+
+    const fetchLicenseStatus = async () => {
+      try {
+        const res = await fetch('/api/license');
+        if (res.ok) {
+          const data = await res.json();
+          applyLicenseStatus(data);
+        }
+      } catch (error) {
+        console.error('Failed to fetch license status:', error);
       }
     };
 
@@ -101,23 +122,16 @@ export default function DashboardLayout({ children }) {
       };
     };
 
-    fetchUserSession().then(() => {
+    fetchUserSession().then(async () => {
+      await fetchLicenseStatus();
       if (!isExamTaking) { // For exam taking, we might want to keep it simple or use the exam's own SSE
         setupSessionStream();
       }
     });
 
-    // License Heartbeat
-    const licenseHeartbeat = setInterval(async () => {
-        try {
-            await fetch('/api/license', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ action: 'check' })
-            });
-        } catch (e) {
-            console.error("License heartbeat failed", e);
-        }
+    // License Heartbeat lokal (tidak ada request ke server lisensi eksternal).
+    const licenseHeartbeat = setInterval(() => {
+        fetchLicenseStatus();
     }, 60000);
 
     return () => {
@@ -156,7 +170,7 @@ export default function DashboardLayout({ children }) {
   return (
     <UserProvider value={{ user, loading }}>
       <div className="relative flex h-screen bg-gray-100 dark:bg-slate-900 overflow-hidden">
-        {(!isStudent && !isPreview && !isExamTaking && !isHasil) && <Sidebar sidebarOpen={sidebarOpen} setSidebarOpen={setSidebarOpen} />}
+        {(!isStudent && !isPreview && !isExamTaking && !isHasil) && <Sidebar sidebarOpen={sidebarOpen} setSidebarOpen={setSidebarOpen} license={license} />}
         <div className={`flex-1 flex flex-col transition-all duration-300 ${(sidebarOpen && !isStudent && !isPreview && !isExamTaking && !isHasil) ? 'lg:ml-64' : ''}`}>
           {(!isPreview && !isExamTaking && !isHasil) && (
             <Header
@@ -168,6 +182,21 @@ export default function DashboardLayout({ children }) {
           )}
           <main className="flex-1 overflow-x-hidden overflow-y-auto">
             <div className={`w-full ${(isPreview || isExamTaking || isHasil) ? 'px-0 py-0' : 'px-4 sm:px-6 py-4 sm:py-8'}`}>
+              {license && license.status !== 'active' && (
+                <div className="mb-4 rounded-2xl border border-rose-200 dark:border-rose-900/60 bg-rose-50 dark:bg-rose-950/30 px-4 py-3 flex items-start gap-3">
+                  <span className="mt-0.5 grid place-items-center w-7 h-7 rounded-lg bg-rose-100 dark:bg-rose-950/60 text-rose-600 dark:text-rose-400 text-xs font-black">!</span>
+                  <div className="min-w-0">
+                    <p className="text-sm font-extrabold text-rose-800 dark:text-rose-200">
+                      {license.mode === 'unlicensed'
+                        ? 'Aplikasi Belum Dilisensi — Mode Terbatas Maks. 2 User'
+                        : `Lisensi Bermasalah — ${license.reason || license.status}`}
+                    </p>
+                    <p className="text-xs text-rose-700/80 dark:text-rose-300/80 mt-0.5">
+                      Fitur ujian, bank soal, live control, dan laporan dikunci. Aktifkan lisensi offline di halaman ini.
+                    </p>
+                  </div>
+                </div>
+              )}
               {children}
             </div>
           </main>

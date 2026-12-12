@@ -69,6 +69,12 @@ export function formatMySQLDate(date = new Date()) {
 const ACTIVITY_LOG_QUEUE = 'logs:buffer:activity';
 const EXAM_LOG_QUEUE     = 'logs:buffer:exam';
 
+// Batas panjang antrean di Redis. Jika sudah penuh, log baru langsung diarahkan
+// ke fallback MySQL/file supaya RAM Redis tidak pernah tumbuh tanpa batas.
+const MAX_LOG_QUEUE = 10000;
+const FLUSH_BATCH_SIZE = 100;
+const FLUSH_LOCK_TTL = 12; // detik; lebih dari interval flush (15 dtk) tidak perlu
+
 /**
  * General Activity Log (Buffered)
  */
@@ -108,8 +114,12 @@ export async function logActivity({
 
     if (isRedisReady()) {
         try {
-            await redis.lpush(ACTIVITY_LOG_QUEUE, JSON.stringify(logEntry));
-            return;
+            const queueLength = await redis.llen(ACTIVITY_LOG_QUEUE);
+            if (queueLength < MAX_LOG_QUEUE) {
+                await redis.lpush(ACTIVITY_LOG_QUEUE, JSON.stringify(logEntry));
+                return;
+            }
+            // Antrean penuh: lanjut ke fallback MySQL di bawah tanpa menambah beban Redis.
         } catch (err) {
             recordInfraError('redis-activity-buffer', err, { note: 'Fallback ke MySQL' });
         }
@@ -147,25 +157,29 @@ export async function logExamActivity({ attemptId, actionType, description }) {
 
     if (isRedisReady()) {
         try {
-            const multi = redis.multi();
-            // 1. Push to global flush queue (for MySQL sync)
-            multi.lpush(EXAM_LOG_QUEUE, JSON.stringify(logEntry));
-            
-            // 2. Push to per-attempt "recent" list (for instant admin view)
-            const recentKey = `exam:logs:recent:${attemptId}`;
-            multi.lpush(recentKey, JSON.stringify(logEntry));
-            multi.ltrim(recentKey, 0, 49); // Keep only last 50 logs
-            multi.expire(recentKey, 600);   // Live for 10 minutes
-            
-            await multi.exec();
+            const queueLength = await redis.llen(EXAM_LOG_QUEUE);
+            if (queueLength < MAX_LOG_QUEUE) {
+                const multi = redis.multi();
+                // 1. Push to global flush queue (for MySQL sync)
+                multi.lpush(EXAM_LOG_QUEUE, JSON.stringify(logEntry));
 
-            // 3. Emit event for SSE streams (Real-time No Polling)
-            publish('log_added', { 
-                ...logEntry, 
-                id: `temp-${Date.now()}-${Math.random()}` 
-            });
+                // 2. Push to per-attempt "recent" list (for instant admin view)
+                const recentKey = `exam:logs:recent:${attemptId}`;
+                multi.lpush(recentKey, JSON.stringify(logEntry));
+                multi.ltrim(recentKey, 0, 49); // Keep only last 50 logs
+                multi.expire(recentKey, 600);   // Live for 10 minutes
 
-            return;
+                await multi.exec();
+
+                // 3. Emit event for SSE streams (Real-time No Polling)
+                publish('log_added', {
+                    ...logEntry,
+                    id: `temp-${Date.now()}-${Math.random()}`
+                });
+
+                return;
+            }
+            // Antrean penuh: lanjut ke fallback MySQL di bawah.
         } catch (err) {
             recordInfraError('redis-exam-buffer', err, { note: 'Fallback ke MySQL' });
         }
@@ -183,16 +197,68 @@ export async function logExamActivity({ attemptId, actionType, description }) {
 }
 
 /**
+ * Kembalikan batch yang gagal di-insert ke antrean Redis bila masih ada ruang;
+ * jika tidak, simpan ke fallback file/memori agar tidak ada log yang hilang.
+ */
+async function requeueActivityBatch(batch) {
+    if (!batch.length) return;
+    try {
+        if (isRedisReady()) {
+            const len = await redis.llen(ACTIVITY_LOG_QUEUE);
+            if (len + batch.length <= MAX_LOG_QUEUE) {
+                // RPUSH terbalik agar urutan FIFO (item tertua tetap di tail) terjaga.
+                for (let i = batch.length - 1; i >= 0; i--) {
+                    await redis.rpush(ACTIVITY_LOG_QUEUE, JSON.stringify(batch[i]));
+                }
+                return;
+            }
+        }
+    } catch {
+        // Redis tidak bisa dipakai untuk requeue -> pakai fallback di bawah.
+    }
+    for (const log of batch) queueFallbackActivity(log);
+}
+
+async function requeueExamBatch(batch) {
+    if (!batch.length) return;
+    try {
+        if (isRedisReady()) {
+            const len = await redis.llen(EXAM_LOG_QUEUE);
+            if (len + batch.length <= MAX_LOG_QUEUE) {
+                for (let i = batch.length - 1; i >= 0; i--) {
+                    await redis.rpush(EXAM_LOG_QUEUE, JSON.stringify(batch[i]));
+                }
+                return;
+            }
+        }
+    } catch {
+        // Redis tidak bisa dipakai untuk requeue -> pakai fallback di bawah.
+    }
+    for (const log of batch) queueFallbackExam(log);
+}
+
+/**
  * Flush Activity Logs to MySQL
  */
 export async function flushActivityLogs() {
     if (!isRedisReady()) return;
+    let lockAcquired = false;
+    const batch = [];
     try {
-        const batch = [];
-        for (let i = 0; i < 100; i++) {
+        // Distributed lock: hanya 1 worker PM2 yang boleh flush pada satu waktu.
+        const lock = await redis.set('lock:flush:activity', '1', 'EX', FLUSH_LOCK_TTL, 'NX');
+        if (lock !== 'OK') return;
+        lockAcquired = true;
+
+        for (let i = 0; i < FLUSH_BATCH_SIZE; i++) {
             const rawLog = await redis.rpop(ACTIVITY_LOG_QUEUE);
             if (!rawLog) break;
-            batch.push(JSON.parse(rawLog));
+            try {
+                batch.push(JSON.parse(rawLog));
+            } catch (parseErr) {
+                // Satu entri rusak tidak boleh membuang entri valid lainnya.
+                recordInfraError('redis-activity-flush-parse', parseErr, { note: 'Entri rusak dilewati' });
+            }
         }
         if (batch.length === 0) return;
 
@@ -214,7 +280,15 @@ export async function flushActivityLogs() {
             values
         });
         console.log(`[Logger] Flushed ${batch.length} activity logs.`);
-    } catch (err) { recordInfraError('redis-activity-flush', err); }
+    } catch (err) {
+        recordInfraError('redis-activity-flush', err, { note: 'Batch dikembalikan ke antrean/fallback' });
+        // Jangan buang batch: kembalikan ke antrean atau ke fallback file/memori.
+        await requeueActivityBatch(batch);
+    } finally {
+        if (lockAcquired) {
+            await redis.del('lock:flush:activity').catch(() => {});
+        }
+    }
 }
 
 /**
@@ -222,12 +296,21 @@ export async function flushActivityLogs() {
  */
 export async function flushExamLogs() {
     if (!isRedisReady()) return;
+    let lockAcquired = false;
+    const batch = [];
     try {
-        const batch = [];
-        for (let i = 0; i < 100; i++) {
+        const lock = await redis.set('lock:flush:exam', '1', 'EX', FLUSH_LOCK_TTL, 'NX');
+        if (lock !== 'OK') return;
+        lockAcquired = true;
+
+        for (let i = 0; i < FLUSH_BATCH_SIZE; i++) {
             const rawLog = await redis.rpop(EXAM_LOG_QUEUE);
             if (!rawLog) break;
-            batch.push(JSON.parse(rawLog));
+            try {
+                batch.push(JSON.parse(rawLog));
+            } catch (parseErr) {
+                recordInfraError('redis-exam-flush-parse', parseErr, { note: 'Entri rusak dilewati' });
+            }
         }
         if (batch.length === 0) return;
 
@@ -242,7 +325,14 @@ export async function flushExamLogs() {
             values
         });
         console.log(`[Logger] Flushed ${batch.length} exam logs.`);
-    } catch (err) { recordInfraError('redis-exam-flush', err); }
+    } catch (err) {
+        recordInfraError('redis-exam-flush', err, { note: 'Batch dikembalikan ke antrean/fallback' });
+        await requeueExamBatch(batch);
+    } finally {
+        if (lockAcquired) {
+            await redis.del('lock:flush:exam').catch(() => {});
+        }
+    }
 }
 
 // Background Sync Timer (Sync every 15 seconds)
@@ -251,6 +341,15 @@ export async function flushExamLogs() {
 (async () => {
     try {
         await ensureTable();
+        // Leader election: hanya satu worker PM2 yang menjalankan replay saat boot.
+        // Jika Redis tidak tersedia (mis. mode dev/single node), replay tetap jalan
+        // karena INSERT IGNORE + fallback_id membuatnya idempoten.
+        if (isRedisReady()) {
+            const lock = await redis
+                .set('lock:replay:startup', '1', 'EX', 30, 'NX')
+                .catch(() => null);
+            if (lock !== 'OK') return; // worker lain sudah menjadi leader replay
+        }
         const result = await replayFallbackFromDisk(query);
         if (result.replayed > 0) {
             console.log('[Logger] Replay fallback log:', result.replayed, 'entri dipulihkan ke database.');

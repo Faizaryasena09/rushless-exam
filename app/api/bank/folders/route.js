@@ -2,13 +2,45 @@ import { NextResponse } from 'next/server';
 import { getIronSession } from 'iron-session';
 import { cookies } from 'next/headers';
 import { sessionOptions } from '@/app/lib/session';
-import { query } from '@/app/lib/db';
+import { query, ensureBankSchema } from '@/app/lib/db';
 import { validateUserSession } from '@/app/lib/auth';
+import { getFolderAccess } from '@/app/lib/bank-access';
 import { logFromRequest } from '@/app/lib/logger';
+import { assertActiveLicense } from '@/app/lib/license-guard';
 
 async function getSession(request) {
   const cookieStore = await cookies();
   return await getIronSession(cookieStore, sessionOptions);
+}
+
+function folderWithAccess(row, user) {
+  const isAdmin = user.roleName === 'admin';
+  const isLegacy = Number(row.is_legacy) === 1;
+  const isOwner = Number(row.is_owner) === 1;
+  const isAdminOwned = Number(row.is_admin_owned) === 1;
+  const isPublic = Number(row.is_public_to_teachers) === 1;
+  const isShared = Number(row.is_shared) === 1;
+  const shareCanEdit = row.share_can_edit !== null && Number(row.share_can_edit) === 1;
+  const canView = isAdmin || isLegacy || isAdminOwned || isOwner || isPublic || isShared;
+  const canWrite = isAdmin || isOwner || shareCanEdit || isLegacy || isAdminOwned;
+  const canEditAnyQuestion = isAdmin || isOwner || shareCanEdit;
+
+  return {
+    ...row,
+    is_public_to_teachers: isPublic,
+    access: {
+      can_view: canView,
+      can_write: canWrite,
+      can_edit_any_question: canEditAnyQuestion,
+      can_manage_share: isAdmin || isOwner,
+      is_owner: isOwner,
+      is_legacy: isLegacy,
+      is_admin_owned: isAdminOwned,
+      is_public: isPublic,
+      is_shared: isShared,
+      share_can_edit: shareCanEdit,
+    },
+  };
 }
 
 // GET handler to fetch folders
@@ -18,21 +50,60 @@ export async function GET(request) {
     return NextResponse.json({ message: 'Unauthorized' }, { status: 401 });
   }
 
+  const licenseBlock = await assertActiveLicense();
+  if (licenseBlock) return licenseBlock;
+
+  const schemaReady = await ensureBankSchema();
+  if (!schemaReady) {
+    return NextResponse.json({ message: 'Skema Bank Soal belum siap.' }, { status: 500 });
+  }
+
   try {
-    // Teachers see their own folders + Admin folders
-    // Admins see all folders
-    let foldersQuery = `SELECT * FROM rhs_question_bank_folders`;
-    let values = [];
+    let whereClause = '';
+    const values = [session.user.id, session.user.id, session.user.id];
 
     if (session.user.roleName === 'teacher') {
-      foldersQuery += ` WHERE created_by = ? OR created_by IN (SELECT id FROM rhs_users WHERE role = 'admin')`;
-      values.push(session.user.id);
+      whereClause = `
+        WHERE f.created_by IS NULL
+           OR f.created_by = ?
+           OR EXISTS (
+             SELECT 1 FROM rhs_users ua
+             WHERE ua.id = f.created_by AND ua.role = 'admin'
+           )
+           OR f.is_public_to_teachers = 1
+           OR EXISTS (
+             SELECT 1 FROM rhs_bank_folder_shares sx
+             WHERE sx.folder_id = f.id AND sx.shared_with_user_id = ?
+           )
+      `;
+      values.push(session.user.id, session.user.id);
     }
-    
-    foldersQuery += ` ORDER BY sort_order ASC, name ASC`;
 
-    const folders = await query({ query: foldersQuery, values });
-    return NextResponse.json(folders);
+    const folders = await query({
+      query: `
+        SELECT f.*,
+               (f.created_by IS NULL) AS is_legacy,
+               (f.created_by = ?) AS is_owner,
+               EXISTS (
+                 SELECT 1 FROM rhs_users ua
+                 WHERE ua.id = f.created_by AND ua.role = 'admin'
+               ) AS is_admin_owned,
+               EXISTS (
+                 SELECT 1 FROM rhs_bank_folder_shares s
+                 WHERE s.folder_id = f.id AND s.shared_with_user_id = ?
+               ) AS is_shared,
+               (
+                 SELECT MAX(s.can_edit) FROM rhs_bank_folder_shares s
+                 WHERE s.folder_id = f.id AND s.shared_with_user_id = ?
+               ) AS share_can_edit
+        FROM rhs_question_bank_folders f
+        ${whereClause}
+        ORDER BY f.sort_order ASC, f.name ASC
+      `,
+      values,
+    });
+
+    return NextResponse.json(folders.map(row => folderWithAccess(row, session.user)));
   } catch (error) {
     console.error('Error fetching bank folders:', error);
     return NextResponse.json({ message: 'Internal Server Error' }, { status: 500 });
@@ -46,10 +117,25 @@ export async function POST(request) {
     return NextResponse.json({ message: 'Unauthorized' }, { status: 401 });
   }
 
+  const licenseBlock = await assertActiveLicense();
+  if (licenseBlock) return licenseBlock;
+
+  const schemaReady = await ensureBankSchema();
+  if (!schemaReady) {
+    return NextResponse.json({ message: 'Skema Bank Soal belum siap.' }, { status: 500 });
+  }
+
   try {
     const { name, parent_id } = await request.json();
     if (!name || name.trim() === '') {
       return NextResponse.json({ message: 'Folder name is required' }, { status: 400 });
+    }
+
+    if (parent_id) {
+      const parentAccess = await getFolderAccess(parent_id, session.user);
+      if (!parentAccess || !parentAccess.canWrite) {
+        return NextResponse.json({ message: 'Forbidden: folder induk tidak dapat diubah.' }, { status: 403 });
+      }
     }
 
     const result = await query({
@@ -77,20 +163,32 @@ export async function PUT(request) {
     return NextResponse.json({ message: 'Unauthorized' }, { status: 401 });
   }
 
+  const licenseBlock = await assertActiveLicense();
+  if (licenseBlock) return licenseBlock;
+
+  const schemaReady = await ensureBankSchema();
+  if (!schemaReady) {
+    return NextResponse.json({ message: 'Skema Bank Soal belum siap.' }, { status: 500 });
+  }
+
   try {
     const { id, name, parent_id } = await request.json();
     if (!id || !name || name.trim() === '') {
       return NextResponse.json({ message: 'Invalid data' }, { status: 400 });
     }
 
-    // Auth check: Teachers can only update their own folders
-    if (session.user.roleName === 'teacher') {
-      const folder = await query({
-        query: `SELECT created_by FROM rhs_question_bank_folders WHERE id = ?`,
-        values: [id]
-      });
-      if (!folder.length || folder[0].created_by !== session.user.id) {
-        return NextResponse.json({ message: 'Unauthorized' }, { status: 403 });
+    const access = await getFolderAccess(id, session.user);
+    if (!access || !access.canManageShare) {
+      return NextResponse.json({ message: 'Unauthorized' }, { status: 403 });
+    }
+
+    if (parent_id) {
+      if (Number(parent_id) === Number(id)) {
+        return NextResponse.json({ message: 'Folder tidak boleh menjadi induk dirinya sendiri.' }, { status: 400 });
+      }
+      const parentAccess = await getFolderAccess(parent_id, session.user);
+      if (!parentAccess || !parentAccess.canWrite) {
+        return NextResponse.json({ message: 'Forbidden: folder induk tidak dapat diubah.' }, { status: 403 });
       }
     }
 
@@ -118,6 +216,14 @@ export async function DELETE(request) {
     return NextResponse.json({ message: 'Unauthorized' }, { status: 401 });
   }
 
+  const licenseBlock = await assertActiveLicense();
+  if (licenseBlock) return licenseBlock;
+
+  const schemaReady = await ensureBankSchema();
+  if (!schemaReady) {
+    return NextResponse.json({ message: 'Skema Bank Soal belum siap.' }, { status: 500 });
+  }
+
   const { searchParams } = new URL(request.url);
   const id = searchParams.get('id');
 
@@ -126,15 +232,9 @@ export async function DELETE(request) {
   }
 
   try {
-    // Auth check: Teachers can only delete their own folders
-    if (session.user.roleName === 'teacher') {
-      const folder = await query({
-        query: `SELECT created_by FROM rhs_question_bank_folders WHERE id = ?`,
-        values: [id]
-      });
-      if (!folder.length || folder[0].created_by !== session.user.id) {
-        return NextResponse.json({ message: 'Forbidden: You can only delete your own folders' }, { status: 403 });
-      }
+    const access = await getFolderAccess(id, session.user);
+    if (!access || !access.canManageShare) {
+      return NextResponse.json({ message: 'Forbidden: Anda hanya dapat menghapus folder milik sendiri.' }, { status: 403 });
     }
 
     await query({

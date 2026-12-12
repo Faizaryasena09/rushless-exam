@@ -8,6 +8,39 @@ import crypto from 'crypto';
 import redis, { isRedisReady } from '@/app/lib/redis';
 import { logActivity, getClientIP, logSystemError } from '@/app/lib/logger';
 
+// Rate limit IP: maksimal 20 percobaan gagal per 5 menit.
+// Disimpan di Redis agar tidak menambah query DB pada setiap login.
+const LOGIN_IP_LIMIT = 20;
+const LOGIN_IP_WINDOW_SECONDS = 5 * 60;
+
+function loginIpRateLimitKey(ip) {
+  return `ratelimit:login:ip:${ip}`;
+}
+
+async function getIpFailureCount(ip, redisReady) {
+  if (!redisReady) return 0;
+  try {
+    const value = await redis.get(loginIpRateLimitKey(ip));
+    return Number.parseInt(value || '0', 10) || 0;
+  } catch {
+    return 0;
+  }
+}
+
+async function recordIpFailure(ip, redisReady) {
+  if (!redisReady) return 0;
+  try {
+    const key = loginIpRateLimitKey(ip);
+    const count = await redis.incr(key);
+    if (count === 1) {
+      await redis.expire(key, LOGIN_IP_WINDOW_SECONDS);
+    }
+    return count;
+  } catch {
+    return 0;
+  }
+}
+
 async function getBruteforceSettings() {
   const cacheKey = 'settings:bruteforce';
   
@@ -54,6 +87,15 @@ export async function POST(request) {
     const bfSettings = await getBruteforceSettings();
     const normalizedUsername = username.toLowerCase();
     const redisBfKey = `bf:lock:${normalizedUsername}`;
+
+    // Rate limit per IP. Fail-open jika Redis sedang down.
+    const ipAttempts = await getIpFailureCount(ip, redisReady);
+    if (ipAttempts >= LOGIN_IP_LIMIT) {
+      logActivity({ username, ip, action: 'LOGIN_IP_RATE_LIMITED', level: 'warn', details: `IP limit reached (${ipAttempts})` });
+      return NextResponse.json({
+        message: 'Terlalu banyak percobaan login dari alamat ini. Silakan coba lagi dalam beberapa menit.'
+      }, { status: 429 });
+    }
     
     if (redisReady) {
       const isLocked = await redis.get(redisBfKey);
@@ -72,7 +114,13 @@ export async function POST(request) {
     });
 
     if (users.length === 0) {
+      const failures = await recordIpFailure(ip, redisReady);
       logActivity({ username, ip, action: 'LOGIN_FAILED', level: 'warn', details: 'User not found' });
+      if (failures >= LOGIN_IP_LIMIT) {
+        return NextResponse.json({
+          message: 'Terlalu banyak percobaan login dari alamat ini. Silakan coba lagi dalam beberapa menit.'
+        }, { status: 429 });
+      }
       return NextResponse.json({ message: 'Invalid username or password' }, { status: 401 });
     }
 
@@ -85,8 +133,9 @@ export async function POST(request) {
     }
 
     // 4. MySQL Brute Force Lockout check (Fallback/Persistence)
+    // Semua role, termasuk admin, wajib terkena lockout saat Redis tidak tersedia.
     const now = Math.floor(Date.now() / 1000);
-    if (user.role !== 'admin' && user.locked_until_ts && user.locked_until_ts > now) {
+    if (user.locked_until_ts && user.locked_until_ts > now) {
       const remainingMinutes = Math.ceil((user.locked_until_ts - now) / 60);
       return NextResponse.json({
         message: `Akun terkunci. Coba lagi dalam ${remainingMinutes} menit.`,
@@ -98,6 +147,14 @@ export async function POST(request) {
     const isPasswordValid = await bcrypt.compare(password, user.password);
 
     if (!isPasswordValid) {
+      const ipFailures = await recordIpFailure(ip, redisReady);
+      if (ipFailures >= LOGIN_IP_LIMIT) {
+        logActivity({ userId: user.id, username, ip, action: 'LOGIN_IP_RATE_LIMITED', level: 'warn', details: `IP limit reached (${ipFailures})` });
+        return NextResponse.json({
+          message: 'Terlalu banyak percobaan login dari alamat ini. Silakan coba lagi dalam beberapa menit.'
+        }, { status: 429 });
+      }
+
       const redisAttemptKey = `bf:att:${normalizedUsername}`;
       let attempts = 0;
 

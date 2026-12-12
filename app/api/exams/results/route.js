@@ -3,6 +3,7 @@ import { getIronSession } from 'iron-session';
 import { cookies } from 'next/headers';
 import { sessionOptions } from '@/app/lib/session';
 import { query } from '@/app/lib/db';
+import { assertActiveLicense } from '@/app/lib/license-guard';
 
 async function getSession() {
     const cookieStore = await cookies();
@@ -14,6 +15,9 @@ export async function GET(request) {
     if (!session.user || session.user.roleName === 'student') {
         return NextResponse.json({ message: 'Unauthorized' }, { status: 401 });
     }
+
+    const licenseBlock = await assertActiveLicense();
+    if (licenseBlock) return licenseBlock;
 
     const { searchParams } = new URL(request.url);
     const examId = searchParams.get('exam_id');

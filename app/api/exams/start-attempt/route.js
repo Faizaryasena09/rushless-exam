@@ -7,6 +7,7 @@ import { validateUserSession } from '@/app/lib/auth';
 import { generateAutoToken } from '@/app/lib/token';
 import redis, { isRedisReady } from '@/app/lib/redis';
 import { getExamSettings } from '@/app/lib/exams';
+import { assertActiveLicense } from '@/app/lib/license-guard';
 
 async function getSession() {
     const cookieStore = await cookies();
@@ -33,6 +34,9 @@ export async function POST(request) {
     if (!session.user || !session.user.id || !await validateUserSession(session)) {
         return NextResponse.json({ message: 'Unauthorized or Session Expired' }, { status: 401 });
     }
+
+    const licenseBlock = await assertActiveLicense();
+    if (licenseBlock) return licenseBlock;
 
     try {
         const { examId, token } = await request.json();

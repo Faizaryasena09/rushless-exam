@@ -2,14 +2,21 @@ import { NextResponse } from 'next/server';
 import { getIronSession } from 'iron-session';
 import { cookies } from 'next/headers';
 import { sessionOptions } from '@/app/lib/session';
-import { query } from '@/app/lib/db';
+import { query, ensureBankSchema } from '@/app/lib/db';
 import { validateUserSession } from '@/app/lib/auth';
+import { getFolderAccess, canEditQuestion } from '@/app/lib/bank-access';
 import { MATRIX_TYPE, normalizeMatrixItems } from '@/app/lib/matrix';
 import { logFromRequest } from '@/app/lib/logger';
+import { assertActiveLicense } from '@/app/lib/license-guard';
 
 async function getSession(request) {
   const cookieStore = await cookies();
   return await getIronSession(cookieStore, sessionOptions);
+}
+
+function parsePositiveId(value) {
+  const id = Number.parseInt(value, 10);
+  return Number.isInteger(id) && id > 0 ? id : null;
 }
 
 // GET handler to fetch questions in a folder
@@ -19,19 +26,39 @@ export async function GET(request) {
     return NextResponse.json({ message: 'Unauthorized' }, { status: 401 });
   }
 
+  const licenseBlock = await assertActiveLicense();
+  if (licenseBlock) return licenseBlock;
+
+  const schemaReady = await ensureBankSchema();
+  if (!schemaReady) {
+    return NextResponse.json({ message: 'Skema Bank Soal belum siap.' }, { status: 500 });
+  }
+
   const { searchParams } = new URL(request.url);
-  const folderId = searchParams.get('folder_id');
+  const folderId = parsePositiveId(searchParams.get('folder_id'));
 
   if (!folderId) {
     return NextResponse.json({ message: 'Folder ID is required' }, { status: 400 });
   }
 
   try {
+    const access = await getFolderAccess(folderId, session.user);
+    if (!access) {
+      return NextResponse.json({ message: 'Folder not found' }, { status: 404 });
+    }
+    if (!access.canView) {
+      return NextResponse.json({ message: 'Forbidden: folder tidak dapat diakses.' }, { status: 403 });
+    }
+
     const questions = await query({
       query: `SELECT * FROM rhs_question_bank WHERE folder_id = ? ORDER BY created_at DESC`,
       values: [folderId]
     });
-    return NextResponse.json(questions);
+
+    return NextResponse.json(questions.map(question => ({
+      ...question,
+      can_edit: canEditQuestion(access, question, session.user.id),
+    })));
   } catch (error) {
     console.error('Error fetching bank questions:', error);
     return NextResponse.json({ message: 'Internal Server Error' }, { status: 500 });
@@ -43,6 +70,14 @@ export async function POST(request) {
   const session = await getSession(request);
   if (!session.user || !await validateUserSession(session) || session.user.roleName === 'student') {
     return NextResponse.json({ message: 'Unauthorized' }, { status: 401 });
+  }
+
+  const licenseBlock = await assertActiveLicense();
+  if (licenseBlock) return licenseBlock;
+
+  const schemaReady = await ensureBankSchema();
+  if (!schemaReady) {
+    return NextResponse.json({ message: 'Skema Bank Soal belum siap.' }, { status: 500 });
   }
 
   try {
@@ -58,8 +93,14 @@ export async function POST(request) {
       scoring_metadata 
     } = await request.json();
 
-    if (!folder_id || !question_text) {
+    const folderId = parsePositiveId(folder_id);
+    if (!folderId || !question_text) {
       return NextResponse.json({ message: 'Missing required fields' }, { status: 400 });
+    }
+
+    const access = await getFolderAccess(folderId, session.user);
+    if (!access || !access.canWrite) {
+      return NextResponse.json({ message: 'Forbidden: folder tidak dapat ditambahi soal.' }, { status: 403 });
     }
 
     const result = await query({
@@ -67,7 +108,7 @@ export async function POST(request) {
         folder_id, question_text, options, matrix_items, correct_option, question_type, points, scoring_strategy, scoring_metadata, created_by
       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       values: [
-        folder_id,
+        folderId,
         question_text,
         JSON.stringify(options || {}),
         question_type === MATRIX_TYPE ? JSON.stringify(normalizeMatrixItems(matrix_items)) : null,
@@ -82,7 +123,7 @@ export async function POST(request) {
 
     logFromRequest(request, session, 'BANK_QUESTION_CREATE', 'info', {
       questionId: result.insertId,
-      folderId: folder_id,
+      folderId,
       questionType: question_type || 'multiple_choice'
     });
 
@@ -100,6 +141,14 @@ export async function PUT(request) {
     return NextResponse.json({ message: 'Unauthorized' }, { status: 401 });
   }
 
+  const licenseBlock = await assertActiveLicense();
+  if (licenseBlock) return licenseBlock;
+
+  const schemaReady = await ensureBankSchema();
+  if (!schemaReady) {
+    return NextResponse.json({ message: 'Skema Bank Soal belum siap.' }, { status: 500 });
+  }
+
   try {
     const { 
       id, 
@@ -114,18 +163,37 @@ export async function PUT(request) {
       scoring_metadata 
     } = await request.json();
 
-    if (!id || !question_text) {
+    const questionId = parsePositiveId(id);
+    if (!questionId || !question_text) {
       return NextResponse.json({ message: 'Missing required fields' }, { status: 400 });
     }
 
-    // Auth check: Teachers can only update their own questions
-    if (session.user.roleName === 'teacher') {
-      const q = await query({
-        query: `SELECT created_by FROM rhs_question_bank WHERE id = ?`,
-        values: [id]
-      });
-      if (!q.length || q[0].created_by !== session.user.id) {
-        return NextResponse.json({ message: 'Unauthorized' }, { status: 403 });
+    const rows = await query({
+      query: 'SELECT id, folder_id, created_by FROM rhs_question_bank WHERE id = ?',
+      values: [questionId]
+    });
+    if (rows.length === 0) {
+      return NextResponse.json({ message: 'Question not found' }, { status: 404 });
+    }
+
+    const current = rows[0];
+    const access = await getFolderAccess(current.folder_id, session.user);
+    if (!access || !access.canView) {
+      return NextResponse.json({ message: 'Forbidden: folder tidak dapat diakses.' }, { status: 403 });
+    }
+    if (!canEditQuestion(access, current, session.user.id)) {
+      return NextResponse.json({ message: 'Forbidden: Anda tidak dapat mengubah soal ini.' }, { status: 403 });
+    }
+
+    const targetFolderId = folder_id ? parsePositiveId(folder_id) : Number(current.folder_id);
+    if (!targetFolderId) {
+      return NextResponse.json({ message: 'Folder tujuan tidak valid.' }, { status: 400 });
+    }
+
+    if (Number(targetFolderId) !== Number(current.folder_id)) {
+      const targetAccess = await getFolderAccess(targetFolderId, session.user);
+      if (!targetAccess || !targetAccess.canWrite) {
+        return NextResponse.json({ message: 'Forbidden: folder tujuan tidak dapat ditulisi.' }, { status: 403 });
       }
     }
 
@@ -142,7 +210,7 @@ export async function PUT(request) {
         scoring_metadata = ? 
         WHERE id = ?`,
       values: [
-        folder_id,
+        targetFolderId,
         question_text,
         JSON.stringify(options || {}),
         question_type === MATRIX_TYPE ? JSON.stringify(normalizeMatrixItems(matrix_items)) : null,
@@ -151,13 +219,13 @@ export async function PUT(request) {
         points,
         scoring_strategy,
         scoring_metadata ? JSON.stringify(scoring_metadata) : null,
-        id
+        questionId
       ]
     });
 
     logFromRequest(request, session, 'BANK_QUESTION_UPDATE', 'info', {
-      questionId: id,
-      folderId: folder_id
+      questionId,
+      folderId: targetFolderId
     });
 
     return NextResponse.json({ message: 'Question updated successfully' });
@@ -174,6 +242,14 @@ export async function DELETE(request) {
     return NextResponse.json({ message: 'Unauthorized' }, { status: 401 });
   }
 
+  const licenseBlock = await assertActiveLicense();
+  if (licenseBlock) return licenseBlock;
+
+  const schemaReady = await ensureBankSchema();
+  if (!schemaReady) {
+    return NextResponse.json({ message: 'Skema Bank Soal belum siap.' }, { status: 500 });
+  }
+
   const { searchParams } = new URL(request.url);
   const idParam = searchParams.get('id');
 
@@ -181,29 +257,30 @@ export async function DELETE(request) {
     return NextResponse.json({ message: 'Question ID(s) required' }, { status: 400 });
   }
 
-  const ids = idParam.split(',').map(id => id.trim()).filter(id => id !== '');
+  const ids = idParam.split(',').map(id => parsePositiveId(id)).filter(id => id !== null);
 
   if (ids.length === 0) {
     return NextResponse.json({ message: 'Invalid IDs' }, { status: 400 });
   }
 
   try {
-    // Auth check: For teachers, verify ownership of all questions
-    if (session.user.roleName === 'teacher') {
-      const placeholders = ids.map(() => '?').join(',');
-      const questions = await query({
-        query: `SELECT id, created_by FROM rhs_question_bank WHERE id IN (${placeholders})`,
-        values: ids
-      });
+    const placeholders = ids.map(() => '?').join(',');
+    const questions = await query({
+      query: `SELECT id, folder_id, created_by FROM rhs_question_bank WHERE id IN (${placeholders})`,
+      values: ids
+    });
 
-      // Check if all requested IDs were found and belong to the user
-      const ownedIds = questions.filter(q => q.created_by === session.user.id).map(q => q.id.toString());
-      if (ownedIds.length !== ids.length) {
-        return NextResponse.json({ message: 'Forbidden: You do not have permission to delete one or more of these questions' }, { status: 403 });
+    if (questions.length !== ids.length) {
+      return NextResponse.json({ message: 'Satu atau lebih soal tidak ditemukan.' }, { status: 404 });
+    }
+
+    for (const question of questions) {
+      const access = await getFolderAccess(question.folder_id, session.user);
+      if (!access || !access.canView || !canEditQuestion(access, question, session.user.id)) {
+        return NextResponse.json({ message: 'Forbidden: Anda tidak berhak menghapus satu atau lebih soal ini.' }, { status: 403 });
       }
     }
 
-    const placeholders = ids.map(() => '?').join(',');
     await query({
       query: `DELETE FROM rhs_question_bank WHERE id IN (${placeholders})`,
       values: ids

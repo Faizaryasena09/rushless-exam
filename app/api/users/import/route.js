@@ -2,8 +2,21 @@ import { NextResponse } from 'next/server';
 import { getIronSession } from 'iron-session';
 import { cookies } from 'next/headers';
 import { sessionOptions } from '@/app/lib/session';
-import { query } from '@/app/lib/db';
+import { query, transaction } from '@/app/lib/db';
 import bcrypt from 'bcryptjs';
+import { getLicenseEvaluation, evaluateUserLimit } from '@/app/lib/license';
+
+const QUOTA_LOCK_NAME = 'rhs_users_quota';
+
+function quotaMessage(limit) {
+    if (limit.mode === 'unlicensed') {
+        return 'Mode belum dilisensi hanya mendukung maksimal 2 pengguna. Aktifkan lisensi untuk menambah pengguna.';
+    }
+    if (limit.mode && limit.mode !== 'active') {
+        return 'Lisensi tidak aktif atau bermasalah. Aktifkan lisensi valid untuk menambah pengguna.';
+    }
+    return `Kuota pengguna lisensi sudah penuh (${limit.current}/${limit.limit}).`;
+}
 
 async function checkAdmin(request) {
     const cookieStore = await cookies();
@@ -71,6 +84,8 @@ export async function POST(request) {
             }
         };
 
+        const licenseEvaluation = await getLicenseEvaluation();
+
         // 2. Process each user
         for (const [index, user] of users.entries()) {
             const { username, name, password, role, class_name } = user;
@@ -108,14 +123,54 @@ export async function POST(request) {
 
             try {
                 const hashedPassword = await bcrypt.hash(String(password), 10);
-                await query({
-                    query: 'INSERT INTO rhs_users (username, name, password, role, class_id) VALUES (?, ?, ?, ?, ?)',
-                    values: [username, name || null, hashedPassword, normalizedRole, class_id]
+                await transaction(async (txQuery) => {
+                    const lockRows = await txQuery({
+                        query: 'SELECT GET_LOCK(?, 10) AS locked',
+                        values: [QUOTA_LOCK_NAME],
+                    });
+                    if (Number(lockRows?.[0]?.locked) !== 1) {
+                        const err = new Error('Gagal memperoleh lock kuota user.');
+                        err.code = 'QUOTA_LOCK_FAILED';
+                        throw err;
+                    }
+
+                    try {
+                        const totalRows = await txQuery({ query: 'SELECT COUNT(*) AS count FROM rhs_users' });
+                        const studentRows = await txQuery({ query: "SELECT COUNT(*) AS count FROM rhs_users WHERE role = 'student'" });
+                        const limit = evaluateUserLimit(licenseEvaluation, {
+                            totalUsers: Number(totalRows?.[0]?.count) || 0,
+                            students: Number(studentRows?.[0]?.count) || 0,
+                            additionalCount: 1,
+                            role: normalizedRole,
+                        });
+                        if (!limit.allowed) {
+                            const err = new Error(quotaMessage(limit));
+                            err.code = 'QUOTA_EXCEEDED';
+                            err.limit = limit;
+                            throw err;
+                        }
+                        await txQuery({
+                            query: 'INSERT INTO rhs_users (username, name, password, role, class_id) VALUES (?, ?, ?, ?, ?)',
+                            values: [username, name || null, hashedPassword, normalizedRole, class_id]
+                        });
+                    } finally {
+                        await txQuery({ query: 'SELECT RELEASE_LOCK(?)', values: [QUOTA_LOCK_NAME] }).catch(() => {});
+                    }
                 });
                 successCount++;
             } catch (err) {
                 failedCount++;
-                if (err.code === 'ER_DUP_ENTRY') {
+                if (err.code === 'QUOTA_EXCEEDED') {
+                    errors.push({
+                        type: 'QUOTA_EXCEEDED',
+                        row: rowNum,
+                        value: username,
+                        mode: err.limit?.mode,
+                        current: err.limit?.current,
+                        limit: err.limit?.limit,
+                        msg: err.message
+                    });
+                } else if (err.code === 'ER_DUP_ENTRY') {
                     errors.push({ type: 'DUPLICATE_USERNAME', row: rowNum, value: username });
                 } else {
                     errors.push({ type: 'DB_ERROR', row: rowNum, value: username, msg: err.message });
@@ -123,13 +178,16 @@ export async function POST(request) {
             }
         }
 
+        const hadQuotaError = errors.some(item => item.type === 'QUOTA_EXCEEDED');
         return NextResponse.json({
-            message: `Import processed. Success: ${successCount}, Failed: ${failedCount}`,
+            message: hadQuotaError && successCount === 0
+                ? 'Import ditolak: batas pengguna lisensi sudah tercapai.'
+                : `Import processed. Success: ${successCount}, Failed: ${failedCount}`,
             successCount,
             failedCount,
             createdClasses,
             errors
-        }, { status: 200 });
+        }, { status: hadQuotaError && successCount === 0 ? 403 : 200 });
 
     } catch (error) {
         return NextResponse.json({ message: 'Failed to import users', error: error.message }, { status: 500 });

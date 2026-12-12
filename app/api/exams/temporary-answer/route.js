@@ -3,31 +3,110 @@ import { getIronSession } from 'iron-session';
 import { cookies } from 'next/headers';
 import { sessionOptions } from '@/app/lib/session';
 import { query } from '@/app/lib/db';
+import { validateUserSession } from '@/app/lib/auth';
 import { getClientIP, logFromRequest } from '@/app/lib/logger';
 import redis, { isRedisReady } from '@/app/lib/redis';
+import { assertActiveLicense } from '@/app/lib/license-guard';
+
+// Toleransi singkat (detik) agar simpan jawaban pada detik-detik terakhir
+// tidak gagal karena latensi jaringan / selisih jam.
+const SAVE_DEADLINE_GRACE_SECONDS = 15;
 
 async function getSession() {
   const cookieStore = await cookies();
   return await getIronSession(cookieStore, sessionOptions);
 }
 
+// Validasi examId: harus bilangan bulat positif (menolak "5abc" dsb.).
+function parseExamId(raw) {
+  if (raw === undefined || raw === null) return null;
+  const str = String(raw).trim();
+  if (!/^\d+$/.test(str)) return null;
+  const value = Number.parseInt(str, 10);
+  if (!Number.isInteger(value) || value <= 0) return null;
+  return value;
+}
+
+// Ambil attempt terbaru milik user untuk ujian ini (opsional: hanya in_progress).
+async function getAttempt(userId, examId, onlyInProgress = false) {
+  const rows = await query({
+    query: `
+      SELECT id, status,
+             UNIX_TIMESTAMP(start_time) AS start_time_ts,
+             time_extension
+      FROM rhs_exam_attempts
+      WHERE user_id = ? AND exam_id = ?
+      ${onlyInProgress ? "AND status = 'in_progress'" : ''}
+      ORDER BY start_time DESC, id DESC
+      LIMIT 1
+    `,
+    values: [userId, examId],
+  });
+  return rows.length > 0 ? rows[0] : null;
+}
+
+// Hitung batas akhir attempt (epoch detik) di server.
+// Mengembalikan null bila tidak bisa dihitung -> pemanggil fail-open,
+// konsisten dengan alur submit.
+async function resolveAttemptDeadline(examId, attempt) {
+  const rows = await query({
+    query: `
+      SELECT e.timer_mode, e.duration_minutes,
+             UNIX_TIMESTAMP(s.end_time) AS end_time_ts
+      FROM rhs_exams e
+      LEFT JOIN rhs_exam_settings s ON e.id = s.exam_id
+      WHERE e.id = ?
+    `,
+    values: [examId],
+  }).catch(() => []);
+
+  const exams = Array.isArray(rows) ? rows : [];
+
+  for (const exam of exams) {
+    if (exam.timer_mode === 'async') {
+      const durationSeconds = (exam.duration_minutes || 0) * 60;
+      const startTs = Number(attempt.start_time_ts) || 0;
+      if (startTs > 0) {
+        return startTs + durationSeconds + ((Number(attempt.time_extension) || 0) * 60);
+      }
+    } else {
+      const endTs = Number(exam.end_time_ts) || 0;
+      if (endTs > 0) {
+        return endTs + ((Number(attempt.time_extension) || 0) * 60);
+      }
+    }
+  }
+
+  return null;
+}
+
 // GET handler to fetch temporary answers for a user in an exam
 export async function GET(request) {
   const session = await getSession();
 
-  if (!session.user) {
+  if (!session.user || !(await validateUserSession(session))) {
     return NextResponse.json({ message: 'Unauthorized' }, { status: 401 });
   }
 
-  const { searchParams } = new URL(request.url);
-  const examId = searchParams.get('exam_id');
+  const licenseBlock = await assertActiveLicense();
+  if (licenseBlock) return licenseBlock;
 
-  if (!examId) {
+  const { searchParams } = new URL(request.url);
+  const examId = parseExamId(searchParams.get('exam_id'));
+
+  if (examId === null) {
     return NextResponse.json({ message: 'Exam ID is required' }, { status: 400 });
   }
 
   try {
     const userId = session.user.id;
+
+    // Pastikan user benar-benar memiliki attempt untuk ujian ini.
+    const attempt = await getAttempt(userId, examId);
+    if (!attempt) {
+      return NextResponse.json({ message: 'Anda tidak memiliki attempt untuk ujian ini' }, { status: 403 });
+    }
+
     const redisKey = `temp:ans:${userId}:${examId}`;
 
     // 1. Try Redis first (High speed)
@@ -72,9 +151,12 @@ export async function GET(request) {
 export async function POST(request) {
   const session = await getSession();
 
-  if (!session.user) {
+  if (!session.user || !(await validateUserSession(session))) {
     return NextResponse.json({ message: 'Unauthorized' }, { status: 401 });
   }
+
+  const licenseBlock = await assertActiveLicense();
+  if (licenseBlock) return licenseBlock;
 
   try {
     let payload;
@@ -84,11 +166,34 @@ export async function POST(request) {
       return NextResponse.json({ message: 'Invalid JSON body' }, { status: 400 });
     }
 
-    const { examId, questionId, selectedOption, answers } = payload;
+    const { examId: rawExamId, questionId, selectedOption, answers } = payload;
     const userId = session.user.id;
 
-    if (examId === undefined || examId === null) {
+    // examId wajib valid.
+    const examId = parseExamId(rawExamId);
+    if (examId === null) {
       return NextResponse.json({ message: 'Missing required fields' }, { status: 400 });
+    }
+
+    // Wajib punya attempt in_progress untuk ujian ini.
+    const attempt = await getAttempt(userId, examId, true);
+    if (!attempt) {
+      return NextResponse.json(
+        { message: 'Ujian sudah selesai atau attempt tidak aktif' },
+        { status: 409 }
+      );
+    }
+
+    // Cek deadline server-side (+ toleransi singkat).
+    const deadline = await resolveAttemptDeadline(examId, attempt);
+    if (deadline !== null) {
+      const now_ts = Math.floor(Date.now() / 1000);
+      if (now_ts > deadline + SAVE_DEADLINE_GRACE_SECONDS) {
+        return NextResponse.json(
+          { message: 'Waktu ujian sudah habis. Jawaban tidak lagi disimpan.' },
+          { status: 409 }
+        );
+      }
     }
 
     // Normalisasi menjadi map { question_id: value }

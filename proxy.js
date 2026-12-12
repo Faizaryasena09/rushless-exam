@@ -8,8 +8,13 @@ import { NextResponse } from 'next/server';
  * Hasilnya di-cache sebentar di memory edge supaya tidak satu request HTTP
  * (plus satu query DB) per request pengguna.
  */
-const LICENSE_CACHE_TTL_MS = 15000;
+const LICENSE_CACHE_TTL_MS = 10_000;
 const LICENSE_CACHE_KEY = '__rushlessLicenseCache';
+const INTERNAL_LICENSE_URL = (process.env.INTERNAL_APP_URL || 'http://127.0.0.1:3000').replace(/\/+$/, '');
+const INTERNAL_LICENSE_SECRET =
+    process.env.LICENSE_INTERNAL_SECRET ||
+    process.env.INTERNAL_API_SECRET ||
+    'rushless-internal-license';
 
 function readLicenseCache() {
     try {
@@ -33,10 +38,18 @@ function writeLicenseCache(value) {
     }
 }
 
+function clearLicenseCache() {
+    try {
+        globalThis[LICENSE_CACHE_KEY] = null;
+    } catch {
+        // Abaikan kegagalan cache.
+    }
+}
+
 /**
  * Menjalankan seluruh aturan middleware.
  */
-export async function middleware(req) {
+export async function proxy(req) {
     const { pathname } = req.nextUrl;
 
     // 1. Bypass static files and essential endpoints
@@ -56,11 +69,19 @@ export async function middleware(req) {
         '/api/user-session',
         '/api/license/status', 
         '/api/license',
+        '/api/users',
+        '/api/setup',
         '/dashboard/license',
         '/support'
     ];
 
-    if (bypassPaths.some(bp => pathname === bp || pathname.startsWith(bp))) {
+    const isBypassed = bypassPaths.some((bp) => (
+        bp === '/'
+            ? pathname === '/'
+            : (pathname === bp || pathname.startsWith(`${bp}/`))
+    ));
+
+    if (isBypassed) {
         return NextResponse.next();
     }
 
@@ -68,36 +89,59 @@ export async function middleware(req) {
     // Cache hasilnya supaya tidak memanggil API internal (yang menyentuh DB)
     // untuk setiap request. Data lisensi jarang berubah, jadi TTL pendek cukup.
     let valid = readLicenseCache();
+    let licenseReason = null;
     if (valid === null) {
         try {
-            const origin = req.nextUrl.origin;
-            const res = await fetch(`${origin}/api/license/status`, {
-                headers: { 'x-internal-check': 'true' } // Could use a secret here
+            // Alamat internal tetap: jangan memakai req.nextUrl.origin karena
+            // berasal dari header Host yang bisa dipalsukan klien.
+            const res = await fetch(`${INTERNAL_LICENSE_URL}/api/license/status`, {
+                headers: {
+                    'x-internal-license-check': '1',
+                    'x-internal-license-secret': INTERNAL_LICENSE_SECRET,
+                }
             });
 
             if (res.ok) {
                 const body = await res.json();
-                valid = !!body.valid;
-                writeLicenseCache(valid);
+                valid = body.valid === true;
+                licenseReason = body.reason || body.status || null;
+                // Hanya status valid yang di-cache. Status invalid selalu
+                // dicek langsung agar upload .rhslcs baru langsung efektif.
+                if (valid) writeLicenseCache(true);
+                else clearLicenseCache();
             } else {
-                valid = null; // jangan cache respons gagal
+                // Fail-closed: internal check gagal tidak boleh membuka aplikasi.
+                valid = false;
+                licenseReason = `Internal license check failed (HTTP ${res.status})`;
             }
         } catch (error) {
             console.error('Middleware license check failed:', error);
-            // Fallback: If status check fails, assume locked for safety? 
-            // Or let it through? Usually better to lock.
-            valid = null;
+            valid = false;
+            licenseReason = 'Internal license check failed';
         }
     }
 
     if (valid === false) {
-        // License is dead. Block everything else.
-        // If it's a dashboard request, redirect to web-settings (Admin Tools).
-        if (pathname.startsWith('/dashboard') || pathname.startsWith('/api')) {
-            const target = '/dashboard/web-settings';
-            if (pathname !== target && !pathname.startsWith('/api/license')) {
+        // API harus membalas JSON, bukan redirect HTML (mencegah res.json()
+        // menerima <!DOCTYPE html>).
+        if (pathname.startsWith('/api')) {
+            if (pathname.startsWith('/api/license') || pathname.startsWith('/api/users')) {
+                return NextResponse.next();
+            }
+            return NextResponse.json({
+                error: 'LISENSI_TIDAK_AKTIF',
+                code: 'LICENSE_REQUIRED',
+                reason: licenseReason || 'Lisensi tidak aktif',
+            }, { status: 403 });
+        }
+
+        // Dashboard diarahkan ke halaman aktivasi lisensi.
+        if (pathname.startsWith('/dashboard')) {
+            const target = '/dashboard/license';
+            if (pathname !== target) {
                 return NextResponse.redirect(new URL(target, req.url));
             }
+            return NextResponse.next();
         }
 
         // For other routes (like students taking exams), redirect to login.

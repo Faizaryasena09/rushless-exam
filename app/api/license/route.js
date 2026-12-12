@@ -3,13 +3,27 @@ import { getIronSession } from 'iron-session';
 import { cookies } from 'next/headers';
 import { sessionOptions } from '@/app/lib/session';
 import { validateUserSession } from '@/app/lib/auth';
-import { getLocalLicense, saveLocalLicense, syncLicenseStore, checkLicenseStatus } from '@/app/lib/license';
+import {
+    getLocalLicense,
+    saveLocalLicense,
+    syncLicenseStore,
+    checkLicenseStatus,
+    getLicenseExpiryInfo,
+    getUserUsage,
+} from '@/app/lib/license';
 import { formatMySQLDate } from '@/app/lib/logger';
-import { getHWID, decryptHWID, generateSignature, getRequestCode } from '@/app/lib/crypto';
+import {
+    getHWID,
+    getRequestCode,
+    decodeLicenseFile,
+    verifyLicenseEnvelope,
+} from '@/app/lib/crypto';
 import { query } from '@/app/lib/db';
 import bcrypt from 'bcryptjs';
 import fs from 'fs';
 import path from 'path';
+
+const MAX_LICENSE_CONTENT_LENGTH = 1024 * 1024 * 2;
 
 async function getSession() {
     const cookieStore = await cookies();
@@ -21,53 +35,73 @@ async function getSession() {
 }
 
 /**
- * GET: Returns status and HWID.
+ * GET: Returns local status and HWID. Tidak ada request jaringan keluar.
  */
 export async function GET(req) {
     const session = await getSession();
-    if (!session || !session.user || session.user.roleName !== 'admin') {
+    if (!session || !session.user) {
         return NextResponse.json({ message: 'Unauthorized' }, { status: 401 });
     }
 
+    const isAdmin = session.user.roleName === 'admin';
     const { searchParams } = new URL(req.url);
     const action = searchParams.get('action');
 
     if (action === 'get-request-code') {
+        if (!isAdmin) return NextResponse.json({ message: 'Unauthorized' }, { status: 401 });
         const requestCode = getRequestCode();
         return NextResponse.json({ success: true, requestCode });
     }
 
     const hwid = getHWID();
-    
-    // 1. Lazy Integrity Check: Always verify signature before returning status
+    const usage = await getUserUsage();
+
+    // Lazy integrity check: verifikasi Ed25519 lokal sebelum menampilkan status.
     const integrity = await checkLicenseStatus();
     if (!integrity.valid) {
-        const LICENSE_FILE = path.join(process.cwd(), 'license_status.json');
-        if (fs.existsSync(LICENSE_FILE)) {
-            fs.unlinkSync(LICENSE_FILE);
-        }
-        return NextResponse.json({ success: false, status: 'inactive' });
+        return NextResponse.json({
+            success: false,
+            status: integrity.status || 'inactive',
+            mode: integrity.mode || 'unlicensed',
+            reason: integrity.reason || null,
+            usage,
+            ...(isAdmin ? { hwid } : {}),
+        });
     }
 
     const local = await getLocalLicense();
 
+    if (!isAdmin) {
+        return NextResponse.json({
+            status: local.status,
+            mode: 'active',
+            kuota: local.kuota,
+            paket: local.paket,
+            expiry: local.expiry,
+            days_left: integrity.days_left,
+            usage,
+        });
+    }
+
     return NextResponse.json({
         hwid,
         status: local.status,
+        mode: 'active',
         pj: local.pj,
         pj_email: local.pj_email || local.email,
         instansi: local.instansi,
         kuota: local.kuota,
         paket: local.paket,
         expiry: local.expiry,
-        days_left: local.days_left,
-        server_status: local.server_status,
+        days_left: integrity.days_left,
+        usage,
+        server_status: 'offline',
         last_check: local.last_check
     });
 }
 
 /**
- * POST: Handles activation and deactivation.
+ * POST: Aktivasi file .rhslcs dan refresh lokal. Full offline.
  */
 export async function POST(req) {
     const session = await getSession();
@@ -80,86 +114,108 @@ export async function POST(req) {
         const { action, content, password } = body;
 
         if (action === 'upload') {
-            let decodedContent;
-            try {
-                decodedContent = Buffer.from(content, 'base64').toString();
-            } catch (e) {
-                return NextResponse.json({ success: false, message: 'Invalid File Format (Not Base64)' });
+            if (typeof content !== 'string' || content.trim() === '') {
+                return NextResponse.json({ success: false, message: 'File lisensi kosong.' }, { status: 400 });
+            }
+            if (Buffer.byteLength(content, 'utf8') > MAX_LICENSE_CONTENT_LENGTH) {
+                return NextResponse.json({ success: false, message: 'File lisensi terlalu besar.' }, { status: 413 });
             }
 
             let licenseData;
             try {
-                // If the content is JSON, use it. If not, try to parse it after decoding.
-                try {
-                    licenseData = JSON.parse(decodedContent);
-                } catch (e) {
-                    // Maybe it's not base64 in the content but raw JSON? 
-                    // (Unlikely based on user requirement, but let's be safe)
-                    licenseData = JSON.parse(content);
-                }
-            } catch (e) {
-                return NextResponse.json({ success: false, message: 'Invalid License Data (Not JSON or Base64)' });
+                licenseData = decodeLicenseFile(content);
+            } catch (error) {
+                return NextResponse.json({
+                    success: false,
+                    message: `Format file .rhslcs tidak valid: ${error.message}`
+                }, { status: 400 });
             }
 
-            const { signature, pj, instansi, kuota, paket, finalExpiry, expiry } = licenseData;
-            const pj_email = licenseData.pj_email || licenseData.email;
-            const lastExpiry = finalExpiry || expiry;
-            
+            if (licenseData.alg && licenseData.alg !== 'Ed25519') {
+                return NextResponse.json({
+                    success: false,
+                    message: 'Algoritma lisensi tidak didukung. Gunakan Ed25519.'
+                }, { status: 400 });
+            }
+
+            const verification = verifyLicenseEnvelope(licenseData);
+            if (!verification.valid) {
+                return NextResponse.json({
+                    success: false,
+                    message: `Tanda tangan lisensi tidak valid (${verification.reason}).`
+                }, { status: 400 });
+            }
+
             const hwid = getHWID();
-            const { buildLicensePayload, decryptSignature } = require('../../lib/crypto');
-            const expectedPayload = buildLicensePayload(pj, pj_email, instansi, kuota, paket, lastExpiry, hwid);
-            const decryptedPayload = decryptSignature(signature);
-
-            if (decryptedPayload !== expectedPayload) {
-                
-                return NextResponse.json({ 
-                    success: false, 
-                    message: 'License Signature Mismatch (Invalid or Corrupted File).' 
-                });
+            if (!licenseData.hwid || String(licenseData.hwid).trim().toLowerCase() !== String(hwid).trim().toLowerCase()) {
+                return NextResponse.json({
+                    success: false,
+                    message: 'Lisensi tidak cocok dengan HWID mesin ini.'
+                }, { status: 400 });
             }
 
-            let daysLeft = -1;
-            if (lastExpiry !== 'None') {
-                const expDate = new Date(lastExpiry);
-                if (isNaN(expDate.getTime()) || expDate < new Date()) {
-                    return NextResponse.json({ success: false, message: 'License has expired.' });
-                }
-                daysLeft = Math.ceil((expDate - new Date()) / (1000 * 60 * 60 * 24));
+            const expiry = licenseData.expiry || 'None';
+            const expiryInfo = getLicenseExpiryInfo(expiry);
+            if (!expiryInfo.valid) {
+                return NextResponse.json({
+                    success: false,
+                    message: expiryInfo.status === 'expired'
+                        ? 'Lisensi sudah kedaluwarsa.'
+                        : 'Tanggal kedaluwarsa lisensi tidak valid.'
+                }, { status: 400 });
             }
-            
+
+            const now = Date.now();
+            const existing = await getLocalLicense();
+            const lastSeen = Number(existing?.license_last_seen_ts) || 0;
+            if (lastSeen > now) {
+                return NextResponse.json({
+                    success: false,
+                    message: 'Clock rollback detected: jam server lebih mundur dari lisensi terakhir yang tercatat.'
+                }, { status: 409 });
+            }
+
             await saveLocalLicense({
                 status: 'active',
-                pj: pj || 'Tanpa Nama',
-                pj_email: pj_email || '',
-                instansi: instansi || 'General',
-                kuota: parseInt(kuota) === -1 ? -1 : (parseInt(kuota) || 1),
-                paket: paket || 'Basic',
-                expiry: lastExpiry || 'None',
-                signature,
-                days_left: daysLeft,
-                last_check: formatMySQLDate()
+                pj: licenseData.pj || 'Tanpa Nama',
+                pj_email: licenseData.pj_email || licenseData.email || '',
+                instansi: licenseData.instansi || 'General',
+                kuota: Number.parseInt(licenseData.kuota, 10) === -1
+                    ? -1
+                    : (Number.parseInt(licenseData.kuota, 10) || 0),
+                paket: licenseData.paket || 'Ed25519',
+                expiry,
+                signature: licenseData.signature,
+                hwid,
+                license_last_seen_ts: now,
+                days_left: expiryInfo.daysLeft,
+                last_check: formatMySQLDate(),
+                server_status: 'offline',
             });
 
-            // --- IMMEDIATE SERVER SYNC ---
-            // After saving locally, immediately check with the server
-            const isServerValid = await syncLicenseStore();
-            if (!isServerValid) {
-                const LICENSE_FILE = path.join(process.cwd(), 'license_status.json');
-                if (fs.existsSync(LICENSE_FILE)) {
-                    fs.unlinkSync(LICENSE_FILE);
-                }
-                return NextResponse.json({ 
-                    success: false, 
-                    message: 'License was rejected by the central server (Hardware mismatch or revoked).' 
-                });
+            const status = await checkLicenseStatus();
+            if (!status.valid) {
+                return NextResponse.json({
+                    success: false,
+                    message: `Lisensi gagal diverifikasi ulang (${status.reason || status.status}).`
+                }, { status: 400 });
             }
 
-            return NextResponse.json({ success: true, message: 'License activated successfully and verified by server.' });
+            return NextResponse.json({
+                success: true,
+                message: 'Lisensi offline Ed25519 berhasil diaktifkan.'
+            });
         }
 
         if (action === 'check') {
             const result = await syncLicenseStore();
-            return NextResponse.json({ success: true, result });
+            return NextResponse.json({
+                success: result.valid,
+                status: result.status,
+                reason: result.reason || null,
+                days_left: result.days_left,
+                result,
+            });
         }
 
         if (action === 'deactivate') {
@@ -179,12 +235,11 @@ export async function POST(req) {
                 return NextResponse.json({ success: false, message: 'Invalid admin password' }, { status: 401 });
             }
 
-            // Update database status
             await saveLocalLicense({ status: 'inactive' });
 
-            const LICENSE_FILE = path.join(process.cwd(), 'license_status.json');
-            if (fs.existsSync(LICENSE_FILE)) {
-                fs.unlinkSync(LICENSE_FILE);
+            const legacyFile = path.join(process.cwd(), 'license_status.json');
+            if (fs.existsSync(legacyFile)) {
+                fs.unlinkSync(legacyFile);
             }
 
             return NextResponse.json({ success: true, message: 'License detached successfully' });

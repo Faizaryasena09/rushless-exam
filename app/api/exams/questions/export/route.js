@@ -10,9 +10,13 @@ import {
 import path from 'path';
 import iconv from 'iconv-lite';
 import fs from 'fs/promises';
+import { lookup } from 'node:dns/promises';
+import { isIP } from 'node:net';
 import { getExamSettings, getExamQuestions } from '@/app/lib/exams';
 import { isRedisReady } from '@/app/lib/redis';
+import { validateUserSession } from '@/app/lib/auth';
 import { MATRIX_TYPE, normalizeMatrixColumns, normalizeMatrixItems, normalizeMatrixKeys, getMatrixKeys, describeMatrixKeys } from '@/app/lib/matrix';
+import { assertActiveLicense } from '@/app/lib/license-guard';
 
 async function getSession() {
     const cookieStore = await cookies();
@@ -293,12 +297,56 @@ function stripHtml(html) {
     return text.replace(/\n{3,}/g, '\n\n').trim();
 }
 
+// --- Pengaman pemrosesan gambar ---
+const ALLOWED_IMAGE_EXTENSIONS = new Set(['.png', '.jpg', '.jpeg', '.webp', '.gif']);
+
+function isPrivateIPv4(ip) {
+    const parts = ip.split('.').map(Number);
+    if (parts.length !== 4 || parts.some(n => !Number.isInteger(n) || n < 0 || n > 255)) {
+        return false;
+    }
+    const [a, b] = parts;
+    return (
+        a === 0 ||                 // 0.0.0.0/8
+        a === 10 ||                // 10.0.0.0/8
+        a === 127 ||               // 127.0.0.0/8 (loopback)
+        (a === 169 && b === 254) || // 169.254.0.0/16 (link-local)
+        (a === 172 && b >= 16 && b <= 31) || // 172.16.0.0/12
+        (a === 192 && b === 168)   // 192.168.0.0/16
+    );
+}
+
+function isBlockedAddress(address) {
+    const ip = String(address || '').toLowerCase();
+    const family = isIP(ip);
+    if (family === 4) return isPrivateIPv4(ip);
+    if (family === 6) {
+        if (ip === '::1' || ip === '::') return true; // loopback / unspecified
+        const mapped = ip.match(/::ffff:(\d+\.\d+\.\d+\.\d+)$/); // IPv4-mapped
+        if (mapped) return isPrivateIPv4(mapped[1]);
+        if (ip.startsWith('fc') || ip.startsWith('fd')) return true; // fc00::/7
+        if (/^fe[89ab]/.test(ip)) return true; // fe80::/10
+        return false;
+    }
+    // Tidak bisa diklasifikasi -> anggap berbahaya.
+    return true;
+}
+
+async function isBlockedHost(hostname) {
+    const host = String(hostname || '').toLowerCase().replace(/^\[|\]$/g, '');
+    if (!host) return true;
+    if (host === 'localhost' || host.endsWith('.localhost')) return true;
+    const addresses = await lookup(host, { all: true, verbatim: true });
+    if (!addresses.length) return true;
+    return addresses.some(({ address }) => isBlockedAddress(address));
+}
+
 async function getImageData(src) {
     try {
         if (!src) return null;
         console.log(`[Export] Processing image: ${src.substring(0, 50)}${src.length > 50 ? '...' : ''}`);
 
-        // 1. Handle Base64 Data
+        // 1. Handle Base64 Data (TIDAK diubah)
         if (src.startsWith('data:image')) {
             console.log(`[Export] Detected Base64 image`);
             const base64Data = src.split(',')[1];
@@ -324,13 +372,37 @@ async function getImageData(src) {
                 localPath = localPath.split('?')[0];
             }
 
-            // Remove leading slash for path.join and decode characters like %20 or —
-            const relativePath = decodeURIComponent(localPath.startsWith('/') ? localPath.slice(1) : localPath);
-            
-            // Cross-platform safe path joining: split by / or \ and spread into path.join
+            // Tolak null byte.
+            if (localPath.includes('\0') || src.includes('\0')) {
+                return null;
+            }
+
+            let relativePath;
+            try {
+                relativePath = decodeURIComponent(localPath.startsWith('/') ? localPath.slice(1) : localPath);
+            } catch {
+                return null;
+            }
+
+            // Tolak path traversal (segmen "..").
             const pathParts = relativePath.split(/[/\\]/);
-            const filePath = path.join(process.cwd(), 'public', ...pathParts);
-            
+            if (pathParts.includes('..')) {
+                return null;
+            }
+
+            const publicDir = path.resolve(process.cwd(), 'public');
+            const filePath = path.resolve(publicDir, relativePath);
+
+            // Wajib tetap di dalam public/ dan berekstensi gambar.
+            if (!filePath.startsWith(publicDir + path.sep)) {
+                console.warn(`[Export] Rejected path outside public/: ${filePath}`);
+                return null;
+            }
+            if (!ALLOWED_IMAGE_EXTENSIONS.has(path.extname(filePath).toLowerCase())) {
+                console.warn(`[Export] Rejected non-image local file: ${filePath}`);
+                return null;
+            }
+
             console.log(`[Export] Resolving local file: ${filePath}`);
             try {
                 // Check if file exists first to avoid exception noise in logs
@@ -342,17 +414,34 @@ async function getImageData(src) {
             }
         }
 
-        // 3. Fallback for external URLs (attempt fetch)
+        // 3. Fallback for external URLs (attempt fetch) — dengan proteksi SSRF.
         if (src.startsWith('http')) {
             console.log(`[Export] Attempting fetch: ${src}`);
-            const res = await fetch(src);
-            if (res.ok) {
+            try {
+                const parsed = new URL(src);
+                if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
+                if (await isBlockedHost(parsed.hostname)) {
+                    console.warn(`[Export] Blocked external host: ${parsed.hostname}`);
+                    return null;
+                }
+
+                const res = await fetch(parsed.toString(), {
+                    redirect: 'manual',
+                    signal: AbortSignal.timeout(5000),
+                });
+                const contentType = (res.headers.get('content-type') || '').toLowerCase();
+                if (!res.ok || !contentType.startsWith('image/')) {
+                    console.error(`[Export] Fetch rejected (status=${res.status}, type=${contentType})`);
+                    return null;
+                }
                 const arrayBuffer = await res.arrayBuffer();
                 const buffer = Buffer.from(arrayBuffer);
                 console.log(`[Export] OK: Fetched URL (${buffer.length} bytes)`);
                 return buffer;
+            } catch (fetchErr) {
+                console.error(`[Export] Fetch failed:`, fetchErr.message);
+                return null;
             }
-            console.error(`[Export] Fetch failed: ${res.status}`);
         }
 
         console.error(`[Export] Unresolved image: ${src}`);
@@ -425,9 +514,12 @@ function getImageType(src, buffer) {
 
 export async function GET(request) {
     const session = await getSession();
-    if (!session.user || session.user.roleName === 'student') {
+    if (!session.user || !(await validateUserSession(session)) || session.user.roleName === 'student') {
         return NextResponse.json({ message: 'Unauthorized' }, { status: 401 });
     }
+
+    const licenseBlock = await assertActiveLicense();
+    if (licenseBlock) return licenseBlock;
 
     const { searchParams } = new URL(request.url);
     const examId = searchParams.get('exam_id');

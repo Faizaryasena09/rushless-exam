@@ -2,7 +2,7 @@ import { NextResponse } from 'next/server';
 import { getIronSession } from 'iron-session';
 import { cookies } from 'next/headers';
 import { sessionOptions } from '@/app/lib/session';
-import { query } from '@/app/lib/db';
+import { query, ensureBankSchema } from '@/app/lib/db';
 import {
     Document, Packer, Paragraph, TextRun, AlignmentType,
     BorderStyle, ImageRun
@@ -10,6 +10,11 @@ import {
 import path from 'path';
 import iconv from 'iconv-lite';
 import fs from 'fs/promises';
+import { lookup } from 'node:dns/promises';
+import { isIP } from 'node:net';
+import { validateUserSession } from '@/app/lib/auth';
+import { getAccessibleFolderIds, getFolderAccess } from '@/app/lib/bank-access';
+import { assertActiveLicense } from '@/app/lib/license-guard';
 
 async function getSession() {
     const cookieStore = await cookies();
@@ -100,14 +105,60 @@ function stripHtml(html) {
     return text.replace(/\n{3,}/g, '\n\n').trim();
 }
 
+// --- Pengaman pemrosesan gambar ---
+const ALLOWED_IMAGE_EXTENSIONS = new Set(['.png', '.jpg', '.jpeg', '.webp', '.gif']);
+
+function isPrivateIPv4(ip) {
+    const parts = ip.split('.').map(Number);
+    if (parts.length !== 4 || parts.some(n => !Number.isInteger(n) || n < 0 || n > 255)) {
+        return false;
+    }
+    const [a, b] = parts;
+    return (
+        a === 0 ||                 // 0.0.0.0/8
+        a === 10 ||                // 10.0.0.0/8
+        a === 127 ||               // 127.0.0.0/8 (loopback)
+        (a === 169 && b === 254) || // 169.254.0.0/16 (link-local)
+        (a === 172 && b >= 16 && b <= 31) || // 172.16.0.0/12
+        (a === 192 && b === 168)   // 192.168.0.0/16
+    );
+}
+
+function isBlockedAddress(address) {
+    const ip = String(address || '').toLowerCase();
+    const family = isIP(ip);
+    if (family === 4) return isPrivateIPv4(ip);
+    if (family === 6) {
+        if (ip === '::1' || ip === '::') return true; // loopback / unspecified
+        const mapped = ip.match(/::ffff:(\d+\.\d+\.\d+\.\d+)$/); // IPv4-mapped
+        if (mapped) return isPrivateIPv4(mapped[1]);
+        if (ip.startsWith('fc') || ip.startsWith('fd')) return true; // fc00::/7
+        if (/^fe[89ab]/.test(ip)) return true; // fe80::/10
+        return false;
+    }
+    // Tidak bisa diklasifikasi -> anggap berbahaya.
+    return true;
+}
+
+async function isBlockedHost(hostname) {
+    const host = String(hostname || '').toLowerCase().replace(/^\[|\]$/g, '');
+    if (!host) return true;
+    if (host === 'localhost' || host.endsWith('.localhost')) return true;
+    const addresses = await lookup(host, { all: true, verbatim: true });
+    if (!addresses.length) return true;
+    return addresses.some(({ address }) => isBlockedAddress(address));
+}
+
 async function getImageData(src) {
     try {
         if (!src) return null;
+        // 1. Base64 (TIDAK diubah)
         if (src.startsWith('data:image')) {
             const base64Data = src.split(',')[1];
             return Buffer.from(base64Data, 'base64');
         }
 
+        // 2. Local files (prefix /api/media/ tetap dipetakan ke public/)
         let localPath = null;
         if (src.includes('/api/media/')) {
             const index = src.indexOf('/api/media/');
@@ -121,10 +172,36 @@ async function getImageData(src) {
 
         if (localPath) {
             if (localPath.includes('?')) localPath = localPath.split('?')[0];
-            const relativePath = decodeURIComponent(localPath.startsWith('/') ? localPath.slice(1) : localPath);
+
+            // Tolak null byte.
+            if (localPath.includes('\0') || src.includes('\0')) {
+                return null;
+            }
+
+            let relativePath;
+            try {
+                relativePath = decodeURIComponent(localPath.startsWith('/') ? localPath.slice(1) : localPath);
+            } catch {
+                return null;
+            }
+
+            // Tolak path traversal (segmen "..").
             const pathParts = relativePath.split(/[/\\]/);
-            const filePath = path.join(process.cwd(), 'public', ...pathParts);
-            
+            if (pathParts.includes('..')) {
+                return null;
+            }
+
+            const publicDir = path.resolve(process.cwd(), 'public');
+            const filePath = path.resolve(publicDir, relativePath);
+
+            // Wajib tetap di dalam public/ dan berekstensi gambar.
+            if (!filePath.startsWith(publicDir + path.sep)) {
+                return null;
+            }
+            if (!ALLOWED_IMAGE_EXTENSIONS.has(path.extname(filePath).toLowerCase())) {
+                return null;
+            }
+
             try {
                 const buffer = await fs.readFile(filePath);
                 return buffer;
@@ -133,11 +210,23 @@ async function getImageData(src) {
             }
         }
 
+        // 3. External URL — dengan proteksi SSRF.
         if (src.startsWith('http')) {
-            const res = await fetch(src);
-            if (res.ok) {
+            try {
+                const parsed = new URL(src);
+                if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
+                if (await isBlockedHost(parsed.hostname)) return null;
+
+                const res = await fetch(parsed.toString(), {
+                    redirect: 'manual',
+                    signal: AbortSignal.timeout(5000),
+                });
+                const contentType = (res.headers.get('content-type') || '').toLowerCase();
+                if (!res.ok || !contentType.startsWith('image/')) return null;
                 const arrayBuffer = await res.arrayBuffer();
                 return Buffer.from(arrayBuffer);
+            } catch (fetchErr) {
+                return null;
             }
         }
         return null;
@@ -209,9 +298,12 @@ async function getAllChildFolderIds(folderId) {
 // --- Main GET Handler ---
 export async function GET(request) {
     const session = await getSession();
-    if (!session.user || session.user.roleName === 'student') {
+    if (!session.user || !(await validateUserSession(session)) || session.user.roleName === 'student') {
         return NextResponse.json({ message: 'Unauthorized' }, { status: 401 });
     }
+
+    const licenseBlock = await assertActiveLicense();
+    if (licenseBlock) return licenseBlock;
 
     const { searchParams } = new URL(request.url);
     const mode = searchParams.get('mode') || 'questions_and_answers';
@@ -223,15 +315,32 @@ export async function GET(request) {
     let questions = [];
     let exportTitle = 'Bank Soal';
 
+    const schemaReady = await ensureBankSchema();
+    if (!schemaReady) {
+        return NextResponse.json({ message: 'Skema Bank Soal belum siap.' }, { status: 500 });
+    }
+
     try {
         let sql = `SELECT * FROM rhs_question_bank`;
         let values = [];
         let conditions = [];
 
-        // Auth: Teachers only see their own questions OR admin-created questions
-        if (session.user.roleName === 'teacher') {
-            conditions.push(`(created_by = ? OR created_by IN (SELECT id FROM rhs_users WHERE role = 'admin'))`);
-            values.push(session.user.id);
+        const isTeacher = session.user.roleName === 'teacher';
+        const accessibleFolderIds = isTeacher
+            ? await getAccessibleFolderIds(session.user)
+            : null;
+
+        // Guru hanya boleh mengekspor folder yang boleh dilihat, atau soal
+        // yang memang ia buat sendiri (termasuk data legacy).
+        if (isTeacher) {
+            if (accessibleFolderIds && accessibleFolderIds.length > 0) {
+                const placeholders = accessibleFolderIds.map(() => '?').join(',');
+                conditions.push(`(folder_id IN (${placeholders}) OR created_by = ?)`);
+                values.push(...accessibleFolderIds, session.user.id);
+            } else {
+                conditions.push('created_by = ?');
+                values.push(session.user.id);
+            }
         }
 
         if (scope === 'selected' && questionIdsParam) {
@@ -243,7 +352,19 @@ export async function GET(request) {
                 exportTitle = 'Selected Questions';
             }
         } else if (scope === 'folder' && folderId) {
-            const folderIds = await getAllChildFolderIds(folderId);
+            const folderAccess = await getFolderAccess(folderId, session.user);
+            if (!folderAccess || !folderAccess.canView) {
+                return NextResponse.json({ message: 'Forbidden: folder tidak dapat diekspor.' }, { status: 403 });
+            }
+
+            let folderIds = await getAllChildFolderIds(folderId);
+            if (accessibleFolderIds) {
+                const allowed = new Set(accessibleFolderIds.map(Number));
+                folderIds = folderIds.filter(id => allowed.has(Number(id)));
+            }
+            if (folderIds.length === 0) {
+                return NextResponse.json({ message: 'Tidak ada folder yang dapat diekspor.' }, { status: 403 });
+            }
             const placeholders = folderIds.map(() => '?').join(',');
             conditions.push(`folder_id IN (${placeholders})`);
             values.push(...folderIds);
