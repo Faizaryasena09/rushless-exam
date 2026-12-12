@@ -1,4 +1,5 @@
 const os = require("os");
+const fs = require("fs");
 
 // PENTING untuk koneksi database:
 // Setiap worker PM2 di mode cluster membuat POOL mysql2 sendiri.
@@ -15,6 +16,36 @@ const WEB_INSTANCES = Math.max(
 );
 
 const DB_POOL_SIZE = process.env.DB_POOL_SIZE || "15";
+
+// Redis membutuhkan direktori kerja yang bisa ditulis user nextjs.
+// Volume /app/data dari host bisa saja ter-mount sebagai root:root, jadi
+// jangan langsung percaya path default. Pilih kandidat pertama yang writable.
+function pickRedisDir() {
+  const candidates = [
+    process.env.REDIS_DIR,
+    "/app/data/redis",
+    "/app/logs/redis",
+    "/tmp/rushless-redis",
+  ].filter(Boolean);
+
+  for (const dir of candidates) {
+    try {
+      fs.mkdirSync(dir, { recursive: true });
+      fs.accessSync(dir, fs.constants.W_OK);
+      if (dir !== "/app/data/redis") {
+        console.warn(`[ecosystem] Redis memakai direktori fallback: ${dir}`);
+      }
+      return dir;
+    } catch (e) {
+      // Coba kandidat berikutnya.
+    }
+  }
+
+  console.warn("[ecosystem] Tidak ada direktori Redis yang writable; memakai /tmp/rushless-redis");
+  return "/tmp/rushless-redis";
+}
+
+const REDIS_DIR = pickRedisDir();
 
 // Beri waktu worker menyelesaikan query yang sedang berjalan sebelum PM2
 // membunuhnya, supaya tidak ada koneksi yang terpotong di tengah jalan.
@@ -75,7 +106,7 @@ module.exports = {
     {
       name: "redis-server",
       script: "redis-server",
-      args: "--bind 127.0.0.1 --dir /app/data/redis --save '' --appendonly yes --appendfsync everysec",
+      args: `--bind 127.0.0.1 --dir ${REDIS_DIR} --save '' --appendonly yes --appendfsync no`,
       exec_mode: "fork",
     },
   ],

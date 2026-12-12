@@ -51,6 +51,11 @@ COPY --from=builder --chown=nextjs:nodejs /app/.next/static ./.next/static
 # Copy ecosystem config
 COPY --chown=nextjs:nodejs ecosystem.config.js ./
 
+# Entrypoint: siapkan /app/data/redis dan fallback bila volume root:root.
+COPY docker-entrypoint.sh /usr/local/bin/docker-entrypoint.sh
+RUN sed -i 's/\r$//' /usr/local/bin/docker-entrypoint.sh && \
+    chmod 755 /usr/local/bin/docker-entrypoint.sh
+
 # Sertakan CLI operasional agar perintah `rhsls` selalu tersedia di container.
 COPY --chown=nextjs:nodejs scripts/rhsls.js ./rhsls.js
 COPY --chown=nextjs:nodejs scripts/rhsls ./rhsls
@@ -75,10 +80,10 @@ RUN chmod +x /app/rhsls.js && \
     printf '%s\n' '#!/bin/sh' 'NODE_PATH=/app/cli-deps/node_modules exec node /app/rhsls.js "$@"' > /usr/local/bin/rhsls && \
     chmod 755 /usr/local/bin/rhsls
 
-# Pastikan folder runtime (uploads, data HWID, dan logs fallback) ada,
+# Pastikan folder runtime (uploads, data HWID, Redis, dan logs fallback) ada,
 # dimiliki user runtime, dan bisa ditulis. Tidak ada COPY setelah blok ini
 # yang menimpa ownership.
-RUN mkdir -p /app/public/uploads /app/data /app/data/redis /app/logs/system && \
+RUN mkdir -p /app/data/redis /app/public/uploads /app/logs /app/logs/system && \
     chown -R nextjs:nodejs /app/data /app/public/uploads /app/logs && \
     chmod -R 775 /app/data /app/public/uploads /app/logs
 
@@ -92,4 +97,5 @@ ENV PORT 3000
 # semua interface supaya self-fetch internal tetap bisa diakses.
 ENV HOSTNAME=0.0.0.0
 
+ENTRYPOINT ["/usr/local/bin/docker-entrypoint.sh"]
 CMD ["pm2-runtime", "ecosystem.config.js"]
