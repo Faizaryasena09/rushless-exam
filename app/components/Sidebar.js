@@ -6,6 +6,7 @@ import { useEffect, useState } from 'react';
 import { Presentation, ChevronDown } from 'lucide-react';
 import { useLanguage } from '@/app/context/LanguageContext';
 import { useUser } from '@/app/context/UserContext';
+import { htmlToPlainText } from '@/app/lib/utils';
 
 // Definisi Ikon Sederhana (SVG) agar kode tetap rapi
 const Icons = {
@@ -80,6 +81,7 @@ const Sidebar = ({ sidebarOpen, setSidebarOpen, license = null }) => {
   const [sectionState, setSectionState] = useState({ academic: null, exams: null });
   
   const userRole = user?.roleName;
+  const siteName = htmlToPlainText(branding?.site_name) || 'Rushless Exam';
 
 
   useEffect(() => {
@@ -184,9 +186,11 @@ const Sidebar = ({ sidebarOpen, setSidebarOpen, license = null }) => {
               />
             </span>
             <span
-              className="min-w-0 text-sm font-bold tracking-tight text-slate-800 dark:text-white truncate group-hover:text-indigo-700 dark:group-hover:text-indigo-300 transition-colors prose prose-sm prose-slate dark:prose-invert"
-              dangerouslySetInnerHTML={{ __html: branding?.site_name || 'Rushless Exam' }}
-            />
+              className="min-w-0 flex-1 text-sm font-bold tracking-tight text-slate-800 dark:text-white truncate group-hover:text-indigo-700 dark:group-hover:text-indigo-300 transition-colors"
+              title={siteName}
+            >
+              {siteName}
+            </span>
           </Link>
 
           <button
@@ -260,8 +264,8 @@ const Sidebar = ({ sidebarOpen, setSidebarOpen, license = null }) => {
             </div>
           )}
           <div className="px-5 py-3.5 border-t border-slate-100 dark:border-slate-800">
-            <p className="text-[10px] text-center text-slate-400 dark:text-slate-600 font-medium truncate">
-              &copy; {new Date().getFullYear()} {branding?.site_name?.replace(/<[^>]*>?/gm, '') || 'Rushless Exam'}
+            <p className="text-[10px] text-center text-slate-400 dark:text-slate-600 font-medium truncate" title={`© ${new Date().getFullYear()} ${siteName}`}>
+              &copy; {new Date().getFullYear()} {siteName}
             </p>
           </div>
         </div>

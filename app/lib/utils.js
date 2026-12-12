@@ -12,6 +12,26 @@ const CONTENT_EMBED_RE = /<(img|video|audio|iframe|embed|object|svg|canvas)\b/i;
  * - Embed (gambar, video, tabel bergambar, ...) dihitung sebagai isi walau
  *   tidak ada karakter teksnya.
  */
+/**
+ * Ubah HTML branding menjadi teks satu baris yang aman untuk header/sidebar.
+ * Nama situs dari editor bisa berisi <br>, paragraf, atau tag lain sehingga
+ * tanpa normalisasi akan meluber keluar area header.
+ */
+export const htmlToPlainText = (html) => {
+    return String(html ?? '')
+        .replace(/<br\s*\/?>/gi, ' ')
+        .replace(/<\/(p|div|li|h[1-6]|tr|td|th)>/gi, ' ')
+        .replace(/<[^>]+>/g, ' ')
+        .replace(/&nbsp;/gi, ' ')
+        .replace(/&amp;/gi, '&')
+        .replace(/&lt;/gi, '<')
+        .replace(/&gt;/gi, '>')
+        .replace(/&quot;/gi, '"')
+        .replace(/&#0*39;/gi, "'")
+        .replace(/\s+/g, ' ')
+        .trim();
+};
+
 export const htmlHasContent = (html) => {
     const raw = String(html ?? '');
     if (raw.trim() === '') return false;

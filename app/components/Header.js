@@ -5,6 +5,7 @@ import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
 import { useTheme } from './ThemeProvider';
 import { useLanguage } from '@/app/context/LanguageContext';
+import { htmlToPlainText } from '@/app/lib/utils';
 import {
     Sun,
     Moon,
@@ -90,6 +91,7 @@ export default function Header({ user, isLoading, toggleSidebar, showToggleButto
                 : t('dash_role_admin');
 
     const currentPage = PAGE_TITLES.find(item => pathname?.startsWith(item.match))?.label;
+    const siteName = htmlToPlainText(branding?.site_name) || 'Rushless Exam';
 
 return (
         <header className="sticky top-0 z-50 w-full bg-white/90 dark:bg-slate-900/90 backdrop-blur border-b border-slate-200 dark:border-slate-800">
@@ -117,8 +119,10 @@ return (
                         <span className="min-w-0">
                             <span
                                 className="block max-w-[180px] sm:max-w-[260px] truncate text-sm font-bold text-slate-900 dark:text-white leading-tight transition-colors group-hover:text-indigo-700 dark:group-hover:text-indigo-300"
-                                dangerouslySetInnerHTML={{ __html: branding?.site_name || 'Rushless Exam' }}
-                            />
+                                title={siteName}
+                            >
+                                {siteName}
+                            </span>
                             {currentPage && (
                                 <span className="block text-[11px] text-slate-400 leading-tight truncate">{currentPage}</span>
                             )}
