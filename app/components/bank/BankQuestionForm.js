@@ -77,7 +77,7 @@ const SCORING_OPTIONS = {
     { value: 'pgk_partial', label: 'Ada penalti', desc: 'Jawaban salah mengurangi poin. Paling umum.' },
     { value: 'pgk_strict', label: 'Wajib semua benar', desc: 'Poin penuh hanya jika semua benar dan tidak ada yang salah.' },
     { value: 'pgk_any', label: 'Minimal satu benar', desc: 'Poin penuh jika minimal satu benar dan tidak ada yang salah.' },
-    { value: 'pgk_additive', label: 'Tanpa penalti', desc: 'Setiap jawaban benar menambah poin, yang salah tidak mengurangi.' },
+    { value: 'pgk_additive', label: 'Proporsional aman', desc: 'Poin proporsional; opsi salah mengurangi secara adil sehingga centang semua = 0.' },
   ],
   essay: [
     { value: 'essay_manual', label: 'Dinilai guru', desc: 'Anda yang menilai sendiri setelah ujian selesai.' },

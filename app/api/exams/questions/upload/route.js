@@ -11,6 +11,7 @@ import { sessionOptions } from '@/app/lib/session';
 import { recalculateExamScores, distributeExamPoints, invalidateExamCache } from '@/app/lib/exams';
 import redis, { isRedisReady } from '@/app/lib/redis';
 import { MATRIX_TYPE, MATRIX_SENTINEL } from '@/app/lib/matrix';
+import { stripChoiceStrategyTags } from '@/app/lib/question-roundtrip';
 import { logFromRequest } from '@/app/lib/logger';
 
 // Helper for ASYNC string replace
@@ -826,9 +827,11 @@ function parseHtmlContent(rawHtml, documentListFormats) {
 
             result.options = reKeyedOptions;
 
-            // Parse Ans key
+            // Parse Ans key. Tag strategi (mis. [PGK_STRICT]) bisa menempel
+            // di baris kunci dan tidak boleh dianggap sebagai huruf opsi.
             const correctKeys = [];
-            const rawAnsKeys = q.ans_line ? q.ans_line.toUpperCase().split(',').map(s => s.trim()) : [];
+            const cleanAnsLine = stripChoiceStrategyTags(q.ans_line);
+            const rawAnsKeys = cleanAnsLine ? cleanAnsLine.toUpperCase().split(',').map(s => s.trim()) : [];
             rawAnsKeys.forEach(k => {
                 if (keyMap[k]) {
                     correctKeys.push(keyMap[k]);
@@ -845,7 +848,7 @@ function parseHtmlContent(rawHtml, documentListFormats) {
                 result.correct_option = correctKeys.sort().join(',');
                 result.scoring_strategy = 'pgk_partial'; // default
 
-                const fullCheckString = questionText + ' ' + (q.ans_line || '');
+                const fullCheckString = questionText + ' ' + (q.ans_line || '') + ' ' + (q.raw_lines || []).join(' ');
                 if (fullCheckString.match(/\[PGK_STRICT\]/i)) {
                     result.scoring_strategy = 'pgk_strict';
                 } else if (fullCheckString.match(/\[PGK_ANY\]/i)) {
@@ -1042,7 +1045,12 @@ function parseHtmlContent(rawHtml, documentListFormats) {
 
             result.matrix_items = items;
             result.correct_option = MATRIX_SENTINEL;
-            result.scoring_metadata = { matrixKeys };
+            // Simpan id baris permanen agar penilaian tidak bergeser bila
+            // urutan/normalisasi matrix_items berubah di kemudian hari.
+            result.scoring_metadata = {
+                matrixKeys,
+                matrixItemIds: items.map(item => item.id),
+            };
             const matrixCheckString = finalQText + ' ' + (q.ans_line || '');
             result.scoring_strategy = matrixCheckString.match(/\[MATRIX_STRICT\]/i) ? 'matrix_strict' : 'matrix_partial';
             result.question_text = result.question_text.replace(/\[MATRIX_STRICT\]/gi, '').trim();

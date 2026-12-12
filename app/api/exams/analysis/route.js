@@ -3,13 +3,96 @@ import { getIronSession } from 'iron-session';
 import { cookies } from 'next/headers';
 import { sessionOptions } from '@/app/lib/session';
 import { MATRIX_TYPE, normalizeMatrixItems, getMatrixKeys } from '@/app/lib/matrix';
-import { query } from '@/app/lib/db';
+import { query, ensureManualGradingSchema } from '@/app/lib/db';
 import { validateUserSession } from '@/app/lib/auth';
 import { assertActiveLicense } from '@/app/lib/license-guard';
+import { teacherOwnsExam } from '@/app/lib/exam-access';
+import { computeItemAnalysis } from '@/app/lib/item-analysis';
 
 async function getSession() {
   const cookieStore = await cookies();
   return await getIronSession(cookieStore, sessionOptions);
+}
+
+function parsePositiveId(value) {
+  const id = Number.parseInt(value, 10);
+  return Number.isInteger(id) && id > 0 ? id : null;
+}
+
+/**
+ * Analisis butir soal & psikometri untuk satu ujian.
+ * Hanya membaca tabel eksisting — tidak ada perubahan skema.
+ */
+async function handleExamAnalysis(session, examIdRaw, summaryOnly = false) {
+  const examId = parsePositiveId(examIdRaw);
+  if (!examId) {
+    return NextResponse.json({ message: 'Exam ID tidak valid' }, { status: 400 });
+  }
+
+  const examRows = await query({
+    query: 'SELECT id, exam_name, scoring_mode, total_target_score FROM rhs_exams WHERE id = ?',
+    values: [examId],
+  });
+  if (examRows.length === 0) {
+    return NextResponse.json({ message: 'Exam not found' }, { status: 404 });
+  }
+
+  const role = session.user.roleName;
+  if (role !== 'admin') {
+    if (role !== 'teacher' || !await teacherOwnsExam(session.user.id, examId)) {
+      return NextResponse.json({ message: 'Forbidden: ujian bukan milik Anda' }, { status: 403 });
+    }
+  }
+
+  const exam = examRows[0];
+
+  // Tiga query berikut mengambil seluruh data sekali jalan (tanpa N+1).
+  const [questions, attempts, answers] = await Promise.all([
+    query({
+      query: `
+        SELECT id, question_text, options, matrix_items, correct_option,
+               question_type, points, scoring_strategy, scoring_metadata
+        FROM rhs_exam_questions
+        WHERE exam_id = ?
+        ORDER BY sort_order ASC, id ASC
+      `,
+      values: [examId],
+    }),
+    query({
+      query: `
+        SELECT id, user_id, score
+        FROM rhs_exam_attempts
+        WHERE exam_id = ? AND status = 'completed'
+      `,
+      values: [examId],
+    }),
+    query({
+      query: `
+        SELECT attempt_id, question_id, selected_option, score_earned, manual_score
+        FROM rhs_student_answer
+        WHERE exam_id = ?
+      `,
+      values: [examId],
+    }),
+  ]);
+
+  const result = computeItemAnalysis({
+    exam,
+    questions,
+    attempts,
+    answers,
+    scoringMode: exam.scoring_mode || 'percentage',
+  });
+
+  if (summaryOnly) {
+    return NextResponse.json({
+      exam: result.exam,
+      stats: result.stats,
+      summary: result.summary,
+    });
+  }
+
+  return NextResponse.json(result);
 }
 
 export async function GET(request) {
@@ -23,13 +106,21 @@ export async function GET(request) {
   if (licenseBlock) return licenseBlock;
 
   const { searchParams } = new URL(request.url);
+  const examId = searchParams.get('exam_id');
   const attemptId = searchParams.get('attempt_id');
 
-  if (!attemptId) {
-    return NextResponse.json({ message: 'Attempt ID required' }, { status: 400 });
-  }
-
   try {
+    await ensureManualGradingSchema();
+
+    // Mode analisis butir soal: ?exam_id=... (opsional &summary=1)
+    if (examId) {
+      return await handleExamAnalysis(session, examId, searchParams.get('summary') === '1');
+    }
+
+    if (!attemptId) {
+      return NextResponse.json({ message: 'Attempt ID required' }, { status: 400 });
+    }
+
     // 1. Get attempt details to verify ownership/permission and get exam_id
     const attemptResult = await query({
         query: `
@@ -75,7 +166,8 @@ export async function GET(request) {
     // 3. Get Student's Answers
     const studentAnswers = await query({
         query: `
-            SELECT question_id, selected_option, is_correct, score_earned 
+            SELECT question_id, selected_option, is_correct, score_earned,
+                   manual_score, graded_by, graded_at
             FROM rhs_student_answer 
             WHERE attempt_id = ?
         `,
@@ -106,6 +198,9 @@ export async function GET(request) {
             isCorrect: studentAns ? Boolean(studentAns.is_correct) : false,
             points: q.points || 1.0,
             scoreEarned: studentAns ? studentAns.score_earned : 0.0,
+            manualScore: studentAns?.manual_score ?? null,
+            gradedBy: studentAns?.graded_by ?? null,
+            gradedAt: studentAns?.graded_at ?? null,
             scoringStrategy: q.scoring_strategy
         };
     });

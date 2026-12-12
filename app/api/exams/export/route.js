@@ -91,7 +91,7 @@ export async function GET(request) {
         // We fetching ALL answers for this exam to map them in memory (more efficient than N+1 queries)
         const answers = await query({
             query: `
-                SELECT attempt_id, question_id, is_correct, selected_option 
+                SELECT attempt_id, question_id, is_correct, selected_option, score_earned 
                 FROM rhs_student_answer 
                 WHERE exam_id = ?
             `,
@@ -144,9 +144,6 @@ export async function GET(request) {
         }
 
         // 6. Format Data for Excel
-        const totalQuestions = questions.length;
-        const pointsPerQuestion = totalQuestions > 0 ? 100 / totalQuestions : 0;
-
         // Kolom start_time/end_time adalah DATETIME naive MySQL, jadi diformat
         // lewat helper timezone (identity) - bukan new Date() yang memakai zona
         // server dan bisa bergeser 7 jam.
@@ -165,11 +162,11 @@ export async function GET(request) {
                 'Total Score': typeof attempt.score === 'number' ? Number(attempt.score.toFixed(2)) : 0
             };
 
-            // Add Question Columns
+            // Add Question Columns. Pakai score_earned agar nilai parsial
+            // (PGK/matching/matrix) dan bobot poin kustom per soal ikut akurat.
             questions.forEach((q, index) => {
                 const ans = answersMap[attempt.attemptId]?.[q.id];
-                // Scoring: Correct = pointsPerQuestion, Incorrect/Empty = 0.
-                const score = ans?.is_correct ? pointsPerQuestion : 0;
+                const score = Number(ans?.score_earned) || 0;
                 row[`Q${index + 1}`] = Number(score.toFixed(2));
             });
 

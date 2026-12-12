@@ -16,6 +16,7 @@ import { getExamSettings, getExamQuestions } from '@/app/lib/exams';
 import { isRedisReady } from '@/app/lib/redis';
 import { validateUserSession } from '@/app/lib/auth';
 import { MATRIX_TYPE, normalizeMatrixColumns, normalizeMatrixItems, normalizeMatrixKeys, getMatrixKeys, describeMatrixKeys } from '@/app/lib/matrix';
+import { buildMatchingAnswerLine, buildMatrixColumnsLine } from '@/app/lib/question-roundtrip';
 import { assertActiveLicense } from '@/app/lib/license-guard';
 
 async function getSession() {
@@ -792,35 +793,63 @@ export async function GET(request) {
 
                 // Process Options / Pairs
                 if (q.question_type === MATRIX_TYPE) {
-                    // Tabel pernyataan diekspor sebagai tabel Word sungguhan:
-                    // kolom pertama = pernyataan, kolom berikutnya = kolom aksi.
+                    // Tabel pernyataan.
                     const items = normalizeMatrixItems(q.matrix_items);
                     const columns = normalizeMatrixColumns(q.options);
                     const keys = normalizeMatrixKeys(getMatrixKeys(q.scoring_metadata), items.length, columns);
 
-                    const headerRow = new TableRow({
-                        children: [statementLabelCell, ...columns.map(col => headerCell(col.label))]
-                    });
+                    if (format === 'rushless') {
+                        // Format yang bisa dibaca ulang parser: pernyataan sebagai
+                        // baris A./B./..., kolom lewat [COLS], kunci lewat Ans:.
+                        for (let idx = 0; idx < items.length; idx += 1) {
+                            const itemParts = parseContent(items[idx].text);
+                            const baseItemChildren = [
+                                new TextRun({
+                                    text: `${String.fromCharCode(65 + idx)}. `,
+                                    bold: true,
+                                    size: 22,
+                                    font: 'Arial',
+                                }),
+                            ];
+                            await processBlocks(itemParts, true, baseItemChildren);
+                        }
+                        paragraphsToPush.push(new Paragraph({
+                            children: [new TextRun({
+                                text: buildMatrixColumnsLine(columns),
+                                bold: true,
+                                size: 22,
+                                font: 'Arial',
+                            })],
+                            spacing: { before: 80, after: 80 },
+                            indent: { left: 720 },
+                        }));
+                    } else {
+                        // Tabel Word sungguhan untuk dibaca manusia:
+                        // kolom pertama = pernyataan, kolom berikutnya = kolom aksi.
+                        const headerRow = new TableRow({
+                            children: [statementLabelCell, ...columns.map(col => headerCell(col.label))]
+                        });
 
-                    const bodyRows = items.map((item, idx) => new TableRow({
-                        children: [
-                            new TableCell({
-                                children: [new Paragraph({ children: [new TextRun({ text: `${String.fromCharCode(65 + idx)}. ${stripHtml(item.text)}`, size: 20, font: 'Arial' })] })]
-                            }),
-                            ...columns.map(col => new TableCell({
-                                children: [new Paragraph({
-                                    alignment: AlignmentType.CENTER,
-                                    children: [new TextRun({ text: keys[idx] === col.key ? '✓' : '', size: 20, font: 'Arial' })]
-                                })]
-                            })),
-                        ]
-                    }));
+                        const bodyRows = items.map((item, idx) => new TableRow({
+                            children: [
+                                new TableCell({
+                                    children: [new Paragraph({ children: [new TextRun({ text: `${String.fromCharCode(65 + idx)}. ${stripHtml(item.text)}`, size: 20, font: 'Arial' })] })]
+                                }),
+                                ...columns.map(col => new TableCell({
+                                    children: [new Paragraph({
+                                        alignment: AlignmentType.CENTER,
+                                        children: [new TextRun({ text: keys[idx] === col.key ? '✓' : '', size: 20, font: 'Arial' })]
+                                    })]
+                                })),
+                            ]
+                        }));
 
-                    paragraphsToPush.push(new Table({
-                        width: { size: 100, type: 'pct' },
-                        rows: [headerRow, ...bodyRows],
-                    }));
-                    paragraphsToPush.push(new Paragraph({ text: '', spacing: { after: 120 } }));
+                        paragraphsToPush.push(new Table({
+                            width: { size: 100, type: 'pct' },
+                            rows: [headerRow, ...bodyRows],
+                        }));
+                        paragraphsToPush.push(new Paragraph({ text: '', spacing: { after: 120 } }));
+                    }
                 } else if (q.question_type === 'matching') {
                     const pairs = opts.pairs || [];
                     
@@ -879,7 +908,14 @@ export async function GET(request) {
                         );
                         ansText = answerLine ? `Ans: ${answerLine}` : '';
                     } else if (q.question_type === 'matching') {
-                        ansText = `Ans: ${q.correct_option}`;
+                        // Bangun mapping dari pairs, bukan sentinel "MATCHING",
+                        // supaya hasil ekspor bisa diimpor ulang tanpa kehilangan kunci.
+                        const mapping = buildMatchingAnswerLine(opts.pairs || []);
+                        if (mapping) {
+                            ansText = `Ans: ${mapping}`;
+                        } else if (q.correct_option && q.correct_option !== 'MATCHING') {
+                            ansText = `Ans: ${q.correct_option}`;
+                        }
                     } else if (q.question_type === 'essay') {
                         if (q.scoring_strategy !== 'essay_manual') {
                             let metadata = {};
@@ -919,12 +955,15 @@ export async function GET(request) {
                 // Group questions by type
                 const mcQuestions = [];
                 const matchingQuestions = [];
+                const matrixQuestions = [];
                 const essayQuestions = [];
 
                 questions.forEach((q, idx) => {
                     const item = { ...q, originalIndex: idx };
                     if (q.question_type === 'matching') {
                         matchingQuestions.push(item);
+                    } else if (q.question_type === MATRIX_TYPE) {
+                        matrixQuestions.push(item);
                     } else if (q.question_type === 'essay') {
                         essayQuestions.push(item);
                     } else {
@@ -968,6 +1007,27 @@ export async function GET(request) {
                         })
                     );
                     for (const q of matchingQuestions) {
+                        await renderQuestion(q, q.originalIndex);
+                    }
+                }
+
+                // Write Tabel Pernyataan group. Header [MATRIX] wajib ada agar
+                // impor ulang tidak menganggapnya sebagai Pilihan Ganda.
+                if (matrixQuestions.length > 0) {
+                    docChildren.push(
+                        new Paragraph({
+                            children: [
+                                new TextRun({
+                                    text: '[MATRIX]',
+                                    bold: true,
+                                    size: 26,
+                                    font: 'Arial',
+                                }),
+                            ],
+                            spacing: { before: 200, after: 200 },
+                        })
+                    );
+                    for (const q of matrixQuestions) {
                         await renderQuestion(q, q.originalIndex);
                     }
                 }

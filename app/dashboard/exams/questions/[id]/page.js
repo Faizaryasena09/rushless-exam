@@ -109,7 +109,7 @@ const SCORING_LABELS = {
     pgk_partial: { label: 'Ada penalti', desc: 'Jawaban salah mengurangi poin. Paling umum.' },
     pgk_strict: { label: 'Wajib semua benar', desc: 'Poin penuh hanya jika semua benar dan tidak ada yang salah.' },
     pgk_any: { label: 'Minimal satu benar', desc: 'Poin penuh jika minimal satu benar dan tidak ada yang salah.' },
-    pgk_additive: { label: 'Tanpa penalti', desc: 'Setiap jawaban benar menambah poin, yang salah tidak mengurangi.' },
+    pgk_additive: { label: 'Proporsional aman', desc: 'Poin proporsional; opsi salah mengurangi secara adil sehingga centang semua = 0.' },
     essay_manual: { label: 'Dinilai guru', desc: 'Anda yang menilai sendiri setelah ujian selesai.' },
     essay_keywords: { label: 'Kata kunci (proporsional)', desc: 'Semakin banyak kata kunci cocok, semakin tinggi nilainya.' },
     essay_any_keyword: { label: 'Minimal satu kata kunci', desc: 'Poin penuh hanya jika satu kata kunci saja sudah cocok.' },

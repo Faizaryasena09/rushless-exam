@@ -61,6 +61,7 @@ export default function ExamResultsPage() {
     const examId = params.id;
 
     const [resultsData, setResultsData] = useState(null);
+    const [itemSummary, setItemSummary] = useState(null);
     const [loading, setLoading] = useState(true);
     const [error, setError] = useState(null);
     const [selectedStudent, setSelectedStudent] = useState(null);
@@ -98,6 +99,16 @@ export default function ExamResultsPage() {
         if (!examId) return;
         fetchResults();
     }, [examId, fetchResults]);
+
+    useEffect(() => {
+        if (!examId) return;
+        let active = true;
+        fetch(`/api/exams/analysis?exam_id=${examId}&summary=1`)
+            .then(res => (res.ok ? res.json() : null))
+            .then(payload => { if (active) setItemSummary(payload?.summary || null); })
+            .catch(() => {});
+        return () => { active = false; };
+    }, [examId]);
 
     const classOptions = useMemo(() => {
         if (!resultsData) return [];
@@ -240,6 +251,13 @@ export default function ExamResultsPage() {
 
                     <div className="flex flex-wrap items-center gap-2.5 shrink-0">
                         <Link
+                            href={`/dashboard/exams/results/${examId}/analysis`}
+                            className="inline-flex items-center gap-2 px-4 py-2 text-xs font-bold rounded-xl bg-gradient-to-r from-indigo-600 to-purple-600 text-white hover:from-indigo-700 hover:to-purple-700 transition-all shadow-md shadow-purple-500/25 ring-1 ring-white/10"
+                        >
+                            <BarChart3 size={14} />
+                            Analisis Soal Mendalam
+                        </Link>
+                        <Link
                             href={`/dashboard/exams/manage/${examId}`}
                             className="inline-flex items-center gap-2 px-3.5 py-2 text-xs font-semibold rounded-xl border border-slate-200 dark:border-slate-700 bg-white/80 dark:bg-slate-800/80 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 transition-all shadow-sm"
                         >
@@ -256,6 +274,16 @@ export default function ExamResultsPage() {
                     </div>
                 </div>
             </div>
+
+            {itemSummary && (
+                <div className="relative overflow-hidden rounded-2xl border border-indigo-200/70 dark:border-indigo-900/50 bg-indigo-50/40 dark:bg-indigo-950/20 px-4 py-3 shadow-sm ring-1 ring-indigo-500/5 flex flex-wrap items-center gap-x-5 gap-y-2">
+                    <span className="text-[10px] font-extrabold uppercase tracking-wider text-indigo-600 dark:text-indigo-400">Ringkasan Butir Soal</span>
+                    <span className="text-xs font-semibold text-slate-600 dark:text-slate-300">Rata-rata <strong className="text-slate-900 dark:text-white tabular-nums">{formatNumber(itemSummary.average)}</strong></span>
+                    <span className="text-xs font-semibold text-slate-600 dark:text-slate-300">Tertinggi <strong className="text-emerald-600 dark:text-emerald-400 tabular-nums">{formatNumber(itemSummary.highest)}</strong></span>
+                    <span className="text-xs font-semibold text-slate-600 dark:text-slate-300">Terendah <strong className="text-rose-600 dark:text-rose-400 tabular-nums">{formatNumber(itemSummary.lowest)}</strong></span>
+                    <span className="text-xs font-semibold text-slate-600 dark:text-slate-300">Soal perlu revisi <strong className="text-amber-600 dark:text-amber-400 tabular-nums">{itemSummary.revisionCount || 0}</strong> dari {itemSummary.questionCount || 0}</span>
+                </div>
+            )}
 
             {/* Ringkasan (Card Lifted dengan Chip Berwarna & Garis Aksen) */}
             <div className="grid grid-cols-2 lg:grid-cols-4 gap-3.5">
@@ -480,7 +508,8 @@ function SelectControl({ value, onChange, options, title, ariaLabel }) {
 function StudentRow({ student, onOpen, compact = false }) {
     const isCompleted = student.status === 'Completed';
     const score = Number(student.bestScore) || 0;
-    const answered = student.correctCount + student.incorrectCount;
+    const partialCount = Number(student.partialCount) || 0;
+    const answered = student.correctCount + student.incorrectCount + partialCount;
     const accuracy = answered > 0 ? Math.round((student.correctCount / answered) * 100) : 0;
 
     const scoreTone = score >= 80
@@ -560,6 +589,9 @@ function StudentRow({ student, onOpen, compact = false }) {
                 {isCompleted ? (
                     <div className="flex items-center justify-center gap-2 text-xs font-semibold tabular-nums">
                         <span className="px-2 py-0.5 rounded-md bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 border border-emerald-200/60 dark:border-emerald-900/40">{student.correctCount} benar</span>
+                        {partialCount > 0 && (
+                            <span className="px-2 py-0.5 rounded-md bg-amber-50 dark:bg-amber-950/40 text-amber-700 dark:text-amber-300 border border-amber-200/60 dark:border-amber-900/40">{partialCount} sebagian</span>
+                        )}
                         <span className="px-2 py-0.5 rounded-md bg-rose-50 dark:bg-rose-950/40 text-rose-700 dark:text-rose-300 border border-rose-200/60 dark:border-rose-900/40">{student.incorrectCount} salah</span>
                         <span className="px-2 py-0.5 rounded-md bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400">{student.notAnsweredCount} kosong</span>
                     </div>
@@ -794,7 +826,8 @@ function AttemptRow({ attempt, number, isBest, formatScore, totalQuestions, isDe
     const endMs = attempt.endTime ? wallClockToEpochMs(attempt.endTime, timezone) : null;
     const duration = startMs !== null && endMs !== null && endMs >= startMs ? formatDuration(endMs - startMs) : null;
 
-    const answered = attempt.answeredCount ?? (attempt.correctCount + attempt.incorrectCount);
+    const attemptPartial = Number(attempt.partialCount) || 0;
+    const answered = attempt.answeredCount ?? (attempt.correctCount + attempt.incorrectCount + attemptPartial);
     const accuracy = answered > 0 ? Math.round((attempt.correctCount / answered) * 100) : 0;
 
     return (
@@ -825,6 +858,9 @@ function AttemptRow({ attempt, number, isBest, formatScore, totalQuestions, isDe
                                 <span className="inline-flex items-center gap-1 text-slate-600 dark:text-slate-300"><Clock size={12} />{duration}</span>
                             )}
                             <span className="text-emerald-600 dark:text-emerald-400">{attempt.correctCount} benar</span>
+                            {attemptPartial > 0 && (
+                                <span className="text-amber-600 dark:text-amber-400">{attemptPartial} sebagian</span>
+                            )}
                             <span className="text-rose-600 dark:text-rose-400">{attempt.incorrectCount} salah</span>
                             {attempt.notAnsweredCount !== undefined && (
                                 <span>{attempt.notAnsweredCount} kosong</span>
@@ -1218,28 +1254,40 @@ function AttemptAnalysisDetail({ attemptId, onClose, studentName }) {
     const contentRef = useRef(null);
     const cardRefs = useRef({});
 
-    useEffect(() => {
+    const loadAnalysis = useCallback(async () => {
         if (!attemptId) return;
-        let active = true;
-        async function fetchAnalysis() {
-            try {
-                setLoading(true);
-                const res = await fetch(`/api/exams/analysis?attempt_id=${attemptId}`);
-                if (!res.ok) {
-                    const errorData = await res.json();
-                    throw new Error(errorData.message || 'Failed to fetch attempt details');
-                }
-                const data = await res.json();
-                if (active) setAnalysis(data);
-            } catch (err) {
-                if (active) setError(err.message);
-            } finally {
-                if (active) setLoading(false);
+        try {
+            setLoading(true);
+            setError(null);
+            const res = await fetch(`/api/exams/analysis?attempt_id=${attemptId}`);
+            if (!res.ok) {
+                const errorData = await res.json();
+                throw new Error(errorData.message || 'Failed to fetch attempt details');
             }
+            const data = await res.json();
+            setAnalysis(data);
+        } catch (err) {
+            setError(err.message);
+        } finally {
+            setLoading(false);
         }
-        fetchAnalysis();
-        return () => { active = false; };
     }, [attemptId]);
+
+    useEffect(() => {
+        loadAnalysis();
+    }, [loadAnalysis]);
+
+    const handleGradeEssay = useCallback(async (questionId, score) => {
+        const res = await fetch('/api/exams/grade-essay', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ attemptId, questionId, score }),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(data.message || 'Gagal menyimpan nilai esai');
+        toast.success(score === null ? 'Nilai manual dihapus' : 'Nilai esai disimpan');
+        await loadAnalysis();
+    }, [attemptId, loadAnalysis]);
 
     useEffect(() => {
         const onKeyDown = (e) => {
@@ -1408,7 +1456,7 @@ function AttemptAnalysisDetail({ attemptId, onClose, studentName }) {
                             </div>
 
                             {visibleItems.map(item => (
-                                <QuestionReviewCard key={item.questionId} item={item} innerRef={(el) => { cardRefs.current[item.number] = el; }} />
+                                <QuestionReviewCard key={item.questionId} item={item} onGradeEssay={handleGradeEssay} innerRef={(el) => { cardRefs.current[item.number] = el; }} />
                             ))}
 
                             <style jsx global>{`
@@ -1449,7 +1497,88 @@ function LegendItem({ icon, text, className }) {
     );
 }
 
-function QuestionReviewCard({ item, innerRef }) {
+function EssayGradeBox({ item, onGrade }) {
+    const maxPoints = Math.max(0, Number(item.points) || 0);
+    const initialValue = item.manualScore !== null && item.manualScore !== undefined
+        ? Number(item.manualScore)
+        : (Number(item.scoreEarned) || 0);
+    const [value, setValue] = useState(String(initialValue));
+    const [saving, setSaving] = useState(false);
+    const hasManual = item.manualScore !== null && item.manualScore !== undefined;
+
+    useEffect(() => {
+        setValue(String(initialValue));
+    }, [initialValue]);
+
+    const save = async (clear = false) => {
+        if (!onGrade) return;
+        const numeric = Number(value);
+        if (!clear && (!Number.isFinite(numeric) || numeric < 0 || numeric > maxPoints)) {
+            toast.error(`Nilai harus antara 0 dan ${maxPoints}`);
+            return;
+        }
+        setSaving(true);
+        try {
+            await onGrade(item.questionId, clear ? null : numeric);
+        } catch (err) {
+            toast.error(err.message || 'Gagal menyimpan nilai esai');
+        } finally {
+            setSaving(false);
+        }
+    };
+
+    return (
+        <div className="rounded-xl border border-indigo-200 dark:border-indigo-900/60 bg-indigo-50/50 dark:bg-indigo-950/20 p-3.5 space-y-2">
+            <div className="flex items-center justify-between gap-3">
+                <div>
+                    <div className="text-[10px] font-extrabold uppercase tracking-wider text-indigo-600 dark:text-indigo-400">
+                        Koreksi Nilai Guru
+                    </div>
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                        Isi nilai 0–{formatNumber(maxPoints)}. Nilai manual tidak akan tertimpa saat recalculate.
+                    </p>
+                </div>
+                {hasManual && (
+                    <span className="shrink-0 px-2 py-0.5 rounded-md bg-indigo-100 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-900/60 text-[10px] font-bold">
+                        Sudah dinilai
+                    </span>
+                )}
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+                <input
+                    type="number"
+                    min="0"
+                    max={maxPoints}
+                    step="0.5"
+                    value={value}
+                    onChange={(e) => setValue(e.target.value)}
+                    className="w-24 px-3 py-2 rounded-lg border border-indigo-200 dark:border-indigo-900/60 bg-white dark:bg-slate-900 text-sm font-bold text-slate-800 dark:text-slate-100 tabular-nums focus:outline-none focus:ring-2 focus:ring-indigo-500/20"
+                />
+                <span className="text-xs font-semibold text-slate-500 dark:text-slate-400">/ {formatNumber(maxPoints)} poin</span>
+                <button
+                    type="button"
+                    onClick={() => save(false)}
+                    disabled={saving}
+                    className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-extrabold text-white bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 transition-colors"
+                >
+                    <Check size={13} /> {saving ? 'Menyimpan...' : 'Simpan Nilai'}
+                </button>
+                {hasManual && (
+                    <button
+                        type="button"
+                        onClick={() => save(true)}
+                        disabled={saving}
+                        className="px-2.5 py-2 rounded-lg text-xs font-bold text-slate-600 dark:text-slate-300 hover:bg-white dark:hover:bg-slate-800 border border-slate-200 dark:border-slate-700 disabled:opacity-50 transition-colors"
+                    >
+                        Hapus Manual
+                    </button>
+                )}
+            </div>
+        </div>
+    );
+}
+
+function QuestionReviewCard({ item, innerRef, onGradeEssay }) {
     const meta = STATUS_META[item.status];
     const isEssay = item.questionType === 'essay';
     const isMatching = item.questionType === 'matching';
@@ -1518,6 +1647,7 @@ function QuestionReviewCard({ item, innerRef }) {
                                 <div className="prose dark:prose-invert prose-sm max-w-none text-xs sm:text-sm text-emerald-800 dark:text-emerald-200 custom-content-wrapper" dangerouslySetInnerHTML={{ __html: item.correctAnswer }} />
                             </div>
                         )}
+                        {onGradeEssay && <EssayGradeBox item={item} onGrade={onGradeEssay} />}
                     </div>
                 ) : item.options && Object.keys(item.options).length > 0 ? (
                     Object.entries(item.options).map(([key, value]) => {

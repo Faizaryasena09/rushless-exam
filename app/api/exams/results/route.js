@@ -44,25 +44,35 @@ export async function GET(request) {
         });
         const totalQuestions = allQuestions.length;
 
-        // Query 3: Get answer counts per attempt
+        // Query 3: Get answer counts per attempt.
+        // Dihitung dari score_earned, bukan is_correct 0/1, supaya nilai parsial
+        // (PGK/matching/matrix) dan bobot poin kustom tetap terwakili akurat.
         const answerCountsByAttempt = await query({
             query: `
                 SELECT 
-                    attempt_id,
-                    COUNT(id) as answeredCount,
-                    SUM(is_correct = 1) as correctCount
-                FROM rhs_student_answer
-                WHERE exam_id = ?
-                GROUP BY attempt_id
+                    sa.attempt_id,
+                    COUNT(sa.id) as answeredCount,
+                    COALESCE(SUM(sa.score_earned), 0) as earnedPoints,
+                    SUM(CASE WHEN q.id IS NOT NULL AND sa.score_earned >= q.points THEN 1 ELSE 0 END) as correctCount,
+                    SUM(CASE WHEN q.id IS NOT NULL AND sa.score_earned > 0 AND sa.score_earned < q.points THEN 1 ELSE 0 END) as partialCount
+                FROM rhs_student_answer sa
+                LEFT JOIN rhs_exam_questions q ON q.id = sa.question_id
+                WHERE sa.exam_id = ?
+                GROUP BY sa.attempt_id
             `,
             values: [examId]
         });
         const countsMap = answerCountsByAttempt.reduce((acc, row) => {
+            const answeredCount = Number(row.answeredCount) || 0;
+            const correctCount = Number(row.correctCount) || 0;
+            const partialCount = Number(row.partialCount) || 0;
             acc[row.attempt_id] = {
-                correctCount: Number(row.correctCount) || 0,
-                answeredCount: Number(row.answeredCount) || 0,
-                incorrectCount: (Number(row.answeredCount) || 0) - (Number(row.correctCount) || 0),
-                notAnsweredCount: totalQuestions - (Number(row.answeredCount) || 0)
+                correctCount,
+                partialCount,
+                earnedPoints: Number(row.earnedPoints) || 0,
+                answeredCount,
+                incorrectCount: Math.max(0, answeredCount - correctCount - partialCount),
+                notAnsweredCount: Math.max(0, totalQuestions - answeredCount)
             };
             return acc;
         }, {});
@@ -110,6 +120,7 @@ export async function GET(request) {
                     bestScore: attempt.score,
                     // We also include counts for the best attempt at the top level for the main table display
                     correctCount: attemptCounts.correctCount,
+                    partialCount: attemptCounts.partialCount || 0,
                     incorrectCount: attemptCounts.incorrectCount,
                     notAnsweredCount: attemptCounts.notAnsweredCount,
                     attempts: [attemptWithCounts]
@@ -142,6 +153,7 @@ export async function GET(request) {
                     status: 'Not Taken',
                     bestScore: 0,
                     correctCount: 0,
+                    partialCount: 0,
                     incorrectCount: 0,
                     notAnsweredCount: totalQuestions,
                     attempts: []

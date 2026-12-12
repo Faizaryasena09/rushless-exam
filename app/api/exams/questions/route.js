@@ -267,18 +267,26 @@ export async function POST(request) {
       return NextResponse.json({ message: 'Forbidden: ujian bukan milik Anda' }, { status: 403 });
     }
 
+    const normalizedMatrixItems = questionType === MATRIX_TYPE ? normalizeMatrixItems(matrixItems) : [];
+    const finalScoringMetadata = questionType === MATRIX_TYPE
+      ? {
+          ...(scoringMetadata && typeof scoringMetadata === 'object' ? scoringMetadata : {}),
+          matrixItemIds: normalizedMatrixItems.map(item => item.id),
+        }
+      : scoringMetadata;
+
     const result = await query({
       query: 'INSERT INTO rhs_exam_questions (exam_id, question_text, options, matrix_items, correct_option, question_type, points, scoring_strategy, scoring_metadata) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
       values: [
         examIdNum,
         questionText,
         JSON.stringify(options || {}),
-        questionType === MATRIX_TYPE ? JSON.stringify(normalizeMatrixItems(matrixItems)) : null,
+        questionType === MATRIX_TYPE ? JSON.stringify(normalizedMatrixItems) : null,
         correctOption || '',
         questionType || 'multiple_choice',
         (points !== undefined && points !== null) ? points : 1.0,
         scoringStrategy || 'standard',
-        scoringMetadata ? JSON.stringify(scoringMetadata) : null
+        finalScoringMetadata ? JSON.stringify(finalScoringMetadata) : null
       ],
     });
 
@@ -406,17 +414,25 @@ export async function PUT(request) {
       return NextResponse.json({ message: 'Forbidden: ujian bukan milik Anda' }, { status: 403 });
     }
 
+    const normalizedMatrixItems = questionType === MATRIX_TYPE ? normalizeMatrixItems(matrixItems) : [];
+    const finalScoringMetadata = questionType === MATRIX_TYPE
+      ? {
+          ...(scoringMetadata && typeof scoringMetadata === 'object' ? scoringMetadata : {}),
+          matrixItemIds: normalizedMatrixItems.map(item => item.id),
+        }
+      : scoringMetadata;
+
     const result = await query({
       query: 'UPDATE rhs_exam_questions SET question_text = ?, options = ?, matrix_items = ?, correct_option = ?, question_type = ?, points = ?, scoring_strategy = ?, scoring_metadata = ? WHERE id = ?',
       values: [
         questionText,
         JSON.stringify(options || {}),
-        questionType === MATRIX_TYPE ? JSON.stringify(normalizeMatrixItems(matrixItems)) : null,
+        questionType === MATRIX_TYPE ? JSON.stringify(normalizedMatrixItems) : null,
         correctOption || '',
         questionType || 'multiple_choice',
         (points !== undefined && points !== null) ? points : 1.0,
         scoringStrategy || 'standard',
-        scoringMetadata ? JSON.stringify(scoringMetadata) : null,
+        finalScoringMetadata ? JSON.stringify(finalScoringMetadata) : null,
         id
       ],
     });

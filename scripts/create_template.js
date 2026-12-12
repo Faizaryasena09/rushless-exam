@@ -175,7 +175,37 @@ async function main() {
                     ],
                     spacing: { before: 120, after: 80 }
                 }),
-                new Paragraph({ children: [new TextRun({ text: "Ans: 6CO2, 6H2O, C6H12O6, 6O2", bold: true, font: "Arial", size: 22 })], indent: { left: 720 }, spacing: { after: 200 } })
+                new Paragraph({ children: [new TextRun({ text: "Ans: 6CO2, 6H2O, C6H12O6, 6O2", bold: true, font: "Arial", size: 22 })], indent: { left: 720 }, spacing: { after: 200 } }),
+
+                // Q7: Essay manual (dinilai guru)
+                new Paragraph({ children: [new TextRun({ text: "7. [BOBOT: 4.0] [ESSAY_MANUAL] Jelaskan dampak pemanasan global terhadap ekosistem laut. Nilai akan ditentukan oleh guru.", font: "Arial", size: 22 })], spacing: { before: 120, after: 80 } }),
+                new Paragraph({ children: [new TextRun({ text: "Ans: ", bold: true, font: "Arial", size: 22 })], indent: { left: 720 }, spacing: { after: 200 } }),
+
+                // Section 4: Tabel Pilihan Kompleks (true_false_matrix)
+                new Paragraph({
+                    children: [
+                        new TextRun({
+                            text: "[MATRIX]",
+                            bold: true,
+                            size: 24,
+                            font: "Arial",
+                            color: "1D4ED8"
+                        })
+                    ],
+                    spacing: { before: 200, after: 120 }
+                }),
+
+                // Q8: Matrix / tabel pernyataan
+                new Paragraph({
+                    children: [
+                        new TextRun({ text: "8. [BOBOT: 3.0] Berilah tanda pada kolom Benar atau Salah untuk setiap pernyataan berikut!", font: "Arial", size: 22 })
+                    ],
+                    spacing: { before: 120, after: 80 }
+                }),
+                new Paragraph({ children: [new TextRun({ text: "A. Air membeku pada suhu 0 derajat Celsius.", font: "Arial", size: 22 })], indent: { left: 720 }, spacing: { after: 40 } }),
+                new Paragraph({ children: [new TextRun({ text: "B. Matahari terbit dari arah barat.", font: "Arial", size: 22 })], indent: { left: 720 }, spacing: { after: 80 } }),
+                new Paragraph({ children: [new TextRun({ text: "[COLS] Benar | Salah", bold: true, font: "Arial", size: 22 })], indent: { left: 720 }, spacing: { after: 80 } }),
+                new Paragraph({ children: [new TextRun({ text: "Ans: A=Benar, B=Salah", bold: true, font: "Arial", size: 22 })], indent: { left: 720 }, spacing: { after: 200 } })
             ]
         }]
     });

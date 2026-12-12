@@ -103,6 +103,14 @@ export async function POST(request) {
       return NextResponse.json({ message: 'Forbidden: folder tidak dapat ditambahi soal.' }, { status: 403 });
     }
 
+    const normalizedMatrixItems = question_type === MATRIX_TYPE ? normalizeMatrixItems(matrix_items) : [];
+    const finalScoringMetadata = question_type === MATRIX_TYPE
+      ? {
+          ...(scoring_metadata && typeof scoring_metadata === 'object' ? scoring_metadata : {}),
+          matrixItemIds: normalizedMatrixItems.map(item => item.id),
+        }
+      : scoring_metadata;
+
     const result = await query({
       query: `INSERT INTO rhs_question_bank (
         folder_id, question_text, options, matrix_items, correct_option, question_type, points, scoring_strategy, scoring_metadata, created_by
@@ -111,12 +119,12 @@ export async function POST(request) {
         folderId,
         question_text,
         JSON.stringify(options || {}),
-        question_type === MATRIX_TYPE ? JSON.stringify(normalizeMatrixItems(matrix_items)) : null,
+        question_type === MATRIX_TYPE ? JSON.stringify(normalizedMatrixItems) : null,
         correct_option || '',
         question_type || 'multiple_choice',
         points || 1.0,
         scoring_strategy || 'standard',
-        scoring_metadata ? JSON.stringify(scoring_metadata) : null,
+        finalScoringMetadata ? JSON.stringify(finalScoringMetadata) : null,
         session.user.id
       ]
     });
@@ -197,6 +205,14 @@ export async function PUT(request) {
       }
     }
 
+    const normalizedMatrixItems = question_type === MATRIX_TYPE ? normalizeMatrixItems(matrix_items) : [];
+    const finalScoringMetadata = question_type === MATRIX_TYPE
+      ? {
+          ...(scoring_metadata && typeof scoring_metadata === 'object' ? scoring_metadata : {}),
+          matrixItemIds: normalizedMatrixItems.map(item => item.id),
+        }
+      : scoring_metadata;
+
     await query({
       query: `UPDATE rhs_question_bank SET 
         folder_id = ?, 
@@ -213,12 +229,12 @@ export async function PUT(request) {
         targetFolderId,
         question_text,
         JSON.stringify(options || {}),
-        question_type === MATRIX_TYPE ? JSON.stringify(normalizeMatrixItems(matrix_items)) : null,
+        question_type === MATRIX_TYPE ? JSON.stringify(normalizedMatrixItems) : null,
         correct_option,
         question_type,
         points,
         scoring_strategy,
-        scoring_metadata ? JSON.stringify(scoring_metadata) : null,
+        finalScoringMetadata ? JSON.stringify(finalScoringMetadata) : null,
         questionId
       ]
     });

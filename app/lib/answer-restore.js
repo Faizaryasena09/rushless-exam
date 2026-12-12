@@ -1,5 +1,5 @@
 import { query, transaction } from './db';
-import { gradeAnswers, upsertStudentAnswers } from './grading';
+import { computeFinalScore, gradeAnswers, recomputeAttemptScore, upsertStudentAnswers } from './grading';
 import { logActivity } from './logger';
 
 /**
@@ -52,47 +52,13 @@ export async function ensureRestoreBackupTable() {
     }
 }
 
-/** Hitung ulang skor satu attempt (menghormati scoring_mode seperti recalculateExamScores) */
+/**
+ * Hitung ulang skor satu attempt. Delegasi ke `recomputeAttemptScore` agar
+ * rumus skor akhir, scoring_mode, dan nilai manual esai selalu identik dengan
+ * recalculate/submit.
+ */
 export async function recalculateAttemptScore(attemptId) {
-    const attempt = await query({
-        query: `SELECT ea.id, ea.exam_id, ea.user_id, e.scoring_mode
-                FROM rhs_exam_attempts ea
-                JOIN rhs_exams e ON e.id = ea.exam_id
-                WHERE ea.id = ?`,
-        values: [attemptId],
-        one: true
-    });
-    if (!attempt) return null;
-
-    const answers = await query({
-        query: 'SELECT question_id, selected_option FROM rhs_student_answer WHERE attempt_id = ?',
-        values: [attemptId]
-    });
-
-    const answersMap = {};
-    answers.forEach(a => { answersMap[String(a.question_id)] = a.selected_option; });
-
-    const { earnedPoints, maxPoints, rows } = await gradeAnswers(attempt.exam_id, answersMap);
-    const finalScore = (attempt.scoring_mode === 'raw')
-        ? earnedPoints
-        : (maxPoints > 0 ? (earnedPoints / maxPoints) * 100 : 0);
-
-    let backupGroupId = null;
-
-    await transaction(async (txQuery) => {
-        await upsertStudentAnswers(txQuery, {
-            userId: attempt.user_id,
-            examId: attempt.exam_id,
-            attemptId,
-            rows
-        });
-        await txQuery({
-            query: 'UPDATE rhs_exam_attempts SET score = ? WHERE id = ?',
-            values: [finalScore, attemptId]
-        });
-    });
-
-    return { score: finalScore, earnedPoints, maxPoints, answerCount: rows.length };
+    return recomputeAttemptScore(attemptId);
 }
 
 /** Bandingkan jawaban arsip vs jawaban saat ini (untuk preview sebelum restore) */
@@ -240,9 +206,7 @@ export async function restoreArchivedAnswers({ attemptId, mode = 'rescore', admi
     if (rows.length === 0) {
         throw new Error('Semua soal pada arsip ini sudah tidak ada di ujian saat ini.');
     }
-    const finalScore = (examRow?.scoring_mode === 'raw')
-        ? earnedPoints
-        : (maxPoints > 0 ? (earnedPoints / maxPoints) * 100 : 0);
+    const finalScore = computeFinalScore(earnedPoints, maxPoints, examRow?.scoring_mode || 'percentage');
 
     // Apakah attempt aslinya masih ada? (Atau admin memilih menimpa attempt lain milik siswa & ujian yang sama)
     let existing = await query({
@@ -603,9 +567,7 @@ export async function undoRestore({ attemptId, adminUserId = null, adminUsername
                 query: 'SELECT scoring_mode FROM rhs_exams WHERE id = ?',
                 values: [attempt.exam_id]
             });
-            scoreAfter = (examRow[0]?.scoring_mode === 'raw')
-                ? earnedPoints
-                : (maxPoints > 0 ? (earnedPoints / maxPoints) * 100 : 0);
+            scoreAfter = computeFinalScore(earnedPoints, maxPoints, examRow[0]?.scoring_mode || 'percentage');
 
             await txQuery({
                 query: 'UPDATE rhs_exam_attempts SET score = ? WHERE id = ?',

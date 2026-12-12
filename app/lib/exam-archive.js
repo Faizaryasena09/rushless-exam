@@ -1,6 +1,6 @@
 import { query, transaction } from './db';
 import { archiveTempAnswers, ensureArchiveTable } from './temp-archive';
-import { gradeAnswers, upsertStudentAnswers } from './grading';
+import { computeFinalScore, gradeAnswers, upsertStudentAnswers } from './grading';
 import { invalidateExamCache } from './exams';
 import { logActivity } from './logger';
 
@@ -557,9 +557,7 @@ export async function restoreDeletedExam({
             rows.forEach(r => { answersMap[String(r.question_id)] = r.selected_option; });
         }
         const { earnedPoints, maxPoints, rows } = await gradeAnswers(result.targetExamId, answersMap);
-        const finalScore = result.scoringMode === 'raw'
-            ? earnedPoints
-            : (maxPoints > 0 ? (earnedPoints / maxPoints) * 100 : 0);
+        const finalScore = computeFinalScore(earnedPoints, maxPoints, result.scoringMode || 'percentage');
 
         await transaction(async (txQuery) => {
             if (rows.length > 0) {

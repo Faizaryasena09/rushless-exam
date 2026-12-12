@@ -1,6 +1,5 @@
-import { query, transaction, ensureArchiveSchema } from './db';
-import { calculateQuestionScore } from './scoring';
-import { loadExamQuestions, resolveIsCorrect } from './grading';
+import { query, transaction, ensureArchiveSchema, ensureManualGradingSchema } from './db';
+import { computeFinalScore, loadExamQuestions, scoreStoredAnswer } from './grading';
 import redis, { isRedisReady } from './redis';
 import { cookies } from 'next/headers';
 import { getIronSession } from 'iron-session';
@@ -15,6 +14,8 @@ import { wallClockToEpochMs, DEFAULT_TIMEZONE } from './timezone';
  */
 export async function recalculateExamScores(examId) {
     console.log(`[Recalculation] Starting for exam ${examId}`);
+    // Kolom nilai manual harus siap sebelum jawaban dibaca/ditulis.
+    await ensureManualGradingSchema();
 
     // 1. Get all current questions for this exam
     // (pakai helper yang sama dengan submit/auto-submit agar konsisten;
@@ -49,7 +50,7 @@ export async function recalculateExamScores(examId) {
 
         // Fetch student answers for this attempt
         const answers = await query({
-            query: "SELECT question_id, selected_option FROM rhs_student_answer WHERE attempt_id = ?",
+            query: "SELECT question_id, selected_option, manual_score FROM rhs_student_answer WHERE attempt_id = ?",
             values: [attemptId]
         });
 
@@ -67,11 +68,9 @@ export async function recalculateExamScores(examId) {
                     continue;
                 }
 
-                const earned = calculateQuestionScore(qInfo, ans.selected_option) || 0;
+                // Nilai manual guru dipertahankan; tipe lain dinilai ulang.
+                const { earned, isCorrect } = scoreStoredAnswer(qInfo, ans);
                 earnedTotal += earned;
-
-                // Update individual answer (is_correct konsisten dengan submit)
-                const isCorrect = resolveIsCorrect(qInfo, ans.selected_option, earned);
 
                 await txQuery({
                     query: "UPDATE rhs_student_answer SET score_earned = ?, is_correct = ? WHERE attempt_id = ? AND question_id = ?",
@@ -86,9 +85,7 @@ export async function recalculateExamScores(examId) {
             });
             const scoringMode = examSettings[0]?.scoring_mode || 'percentage';
 
-            const finalScore = (scoringMode === 'raw')
-                ? earnedTotal
-                : (totalMaxPoints > 0 ? (earnedTotal / totalMaxPoints) * 100 : 0);
+            const finalScore = computeFinalScore(earnedTotal, totalMaxPoints, scoringMode);
 
             await txQuery({
                 query: "UPDATE rhs_exam_attempts SET score = ? WHERE id = ?",

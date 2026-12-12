@@ -356,6 +356,61 @@ export async function ensureBankSchema() {
 }
 
 /**
+ * Helper migrasi kolom yang aman: cek INFORMATION_SCHEMA dulu, lalu tambah
+ * hanya bila belum ada. Semua error ditelan agar proses lain tetap berjalan.
+ */
+export async function addColumnIfMissing(conn, tableName, columnName, columnDefinition) {
+  try {
+    const existing = await conn({
+      query: `
+        SELECT 1
+        FROM INFORMATION_SCHEMA.COLUMNS
+        WHERE TABLE_SCHEMA = DATABASE()
+          AND TABLE_NAME = ?
+          AND COLUMN_NAME = ?
+        LIMIT 1
+      `,
+      values: [tableName, columnName],
+    });
+    if (existing.length > 0) return false;
+
+    const safeTable = `\`${String(tableName).replace(/`/g, '``')}\``;
+    const safeColumn = `\`${String(columnName).replace(/`/g, '``')}\``;
+    await conn({
+      query: `ALTER TABLE ${safeTable} ADD COLUMN ${safeColumn} ${columnDefinition}`,
+      values: [],
+    });
+    return true;
+  } catch (error) {
+    console.log(`[db] Lewati kolom ${tableName}.${columnName}: ${error.message}`);
+    return false;
+  }
+}
+
+/**
+ * Kolom koreksi manual esai. Dipanggil lazy oleh jalur submit/penilaian agar
+ * database lama tetap aman tanpa harus menjalankan /api/setup manual.
+ */
+let manualGradingSchemaPromise = null;
+
+export async function ensureManualGradingSchema() {
+  if (!manualGradingSchemaPromise) {
+    manualGradingSchemaPromise = (async () => {
+      try {
+        await addColumnIfMissing(query, 'rhs_student_answer', 'manual_score', 'FLOAT NULL DEFAULT NULL');
+        await addColumnIfMissing(query, 'rhs_student_answer', 'graded_by', 'INT NULL DEFAULT NULL');
+        await addColumnIfMissing(query, 'rhs_student_answer', 'graded_at', 'DATETIME NULL DEFAULT NULL');
+        return true;
+      } catch (error) {
+        console.error('[ensureManualGradingSchema] Gagal menyiapkan kolom nilai manual:', error.message);
+        return false;
+      }
+    })();
+  }
+  return manualGradingSchemaPromise;
+}
+
+/**
  * Migrasi idempoten tabel lisensi: kolom HWID dan timestamp anti-rollback.
  */
 let licenseSchemaPromise = null;

@@ -75,11 +75,12 @@ RUN chmod +x /app/rhsls.js && \
     printf '%s\n' '#!/bin/sh' 'NODE_PATH=/app/cli-deps/node_modules exec node /app/rhsls.js "$@"' > /usr/local/bin/rhsls && \
     chmod 755 /usr/local/bin/rhsls
 
-# Pastikan folder public/uploads dan data HWID ada, dimiliki user runtime,
-# dan bisa ditulis. Tidak ada COPY setelah blok ini yang menimpa ownership.
-RUN mkdir -p /app/public/uploads /app/data /app/data/redis && \
-    chown -R nextjs:nodejs /app/data /app/public/uploads && \
-    chmod -R 775 /app/data /app/public/uploads
+# Pastikan folder runtime (uploads, data HWID, dan logs fallback) ada,
+# dimiliki user runtime, dan bisa ditulis. Tidak ada COPY setelah blok ini
+# yang menimpa ownership.
+RUN mkdir -p /app/public/uploads /app/data /app/data/redis /app/logs/system && \
+    chown -R nextjs:nodejs /app/data /app/public/uploads /app/logs && \
+    chmod -R 775 /app/data /app/public/uploads /app/logs
 
 USER nextjs
 

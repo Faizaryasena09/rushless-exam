@@ -4,6 +4,19 @@
 
 import { MATRIX_TYPE, getMatrixKeys } from './matrix';
 
+/** Hitung jumlah opsi yang benar-benar tersedia pada soal PGK. */
+function countOptionKeys(options) {
+    try {
+        let parsed = typeof options === 'string' ? JSON.parse(options) : options;
+        if (typeof parsed === 'string') parsed = JSON.parse(parsed);
+        if (Array.isArray(parsed)) return parsed.length;
+        if (parsed && typeof parsed === 'object') return Object.keys(parsed).length;
+    } catch {
+        // Data lama bisa berbentuk tidak standar; biarkan fallback di bawah.
+    }
+    return 0;
+}
+
 export function calculateQuestionScore(qInfo, studentAnswer) {
     if (studentAnswer === undefined || studentAnswer === null || studentAnswer === '') {
         return 0;
@@ -23,7 +36,17 @@ export function calculateQuestionScore(qInfo, studentAnswer) {
         
         const correctPicked = studentKeys.filter(k => correctSet.has(k)).length;
         const incorrectPicked = studentKeys.filter(k => !correctSet.has(k)).length;
-        
+        const allOptionCount = countOptionKeys(qInfo.options);
+        // Jumlah distraktor = semua opsi - kunci. Penalti dinormalisasi ke
+        // jumlah distraktor supaya memilih SEMUA opsi selalu menghasilkan
+        // correctRatio=1 dan wrongRatio=1 -> skor 0 (tidak bisa dicurangi).
+        const distractorCount = Math.max(0, allOptionCount - correctKeys.length);
+        const correctRatio = correctKeys.length > 0 ? correctPicked / correctKeys.length : 0;
+        const wrongRatio = incorrectPicked === 0
+            ? 0
+            : (distractorCount > 0 ? incorrectPicked / distractorCount : 1);
+        const penalizedRatio = Math.max(0, Math.min(1, correctRatio - wrongRatio));
+
         if (qInfo.strategy === 'pgk_strict') {
             // Strict: All correct must be selected AND no incorrect ones
             const isPerfect = correctKeys.length === studentKeys.length && 
@@ -39,16 +62,15 @@ export function calculateQuestionScore(qInfo, studentAnswer) {
                 earnedForThisQuestion = qInfo.points;
             }
         } else if (qInfo.strategy === 'pgk_additive') {
-            // Additive: Proporsional murni tanpa penalti.
-            if (correctKeys.length > 0) {
-                earnedForThisQuestion = (correctPicked / correctKeys.length) * qInfo.points;
-            }
+            // Additive tetap memberi poin proporsional untuk kunci yang dipilih,
+            // tetapi opsi salah kini mengurangi secara proporsional terhadap
+            // distraktor. Konsekuensinya: centang semua opsi = 0 poin.
+            earnedForThisQuestion = penalizedRatio * qInfo.points;
         } else {
-            // Proportional Partial (pgk_partial): Proporsional dengan penalti (jawaban salah mengurangi jawaban benar).
-            if (correctKeys.length > 0) {
-                const netCorrect = Math.max(0, correctPicked - incorrectPicked);
-                earnedForThisQuestion = (netCorrect / correctKeys.length) * qInfo.points;
-            }
+            // Proportional Partial (pgk_partial): sama-sama memakai penalti
+            // proporsional distraktor agar tidak bisa dicurangi dengan
+            // mencentang seluruh opsi.
+            earnedForThisQuestion = penalizedRatio * qInfo.points;
         }
     } else if (qInfo.type === 'essay') {
         const keywords = qInfo.metadata.keywords || [];
@@ -171,8 +193,16 @@ export function calculateQuestionScore(qInfo, studentAnswer) {
             let matches = 0;
             correctKeys.forEach((correctKey, index) => {
                 const itemId = itemIds[index];
-                // Tanpa itemIds (mis. data lama) fallback ke index baris.
-                if (itemId && studentChoices[itemId] === correctKey) {
+                // Prioritas: id baris permanen. Bila data lama tidak punya
+                // matrix_items/matrixItemIds, fallback ke index baris (0-based),
+                // string index, atau id default "rN" yang dipakai normalizeMatrixItems.
+                const candidateKeys = [];
+                if (itemId) candidateKeys.push(String(itemId));
+                candidateKeys.push(String(index), `r${index + 1}`);
+                const answerKey = candidateKeys.find(key =>
+                    Object.prototype.hasOwnProperty.call(studentChoices, key)
+                );
+                if (answerKey !== undefined && studentChoices[answerKey] === correctKey) {
                     matches++;
                 }
             });

@@ -274,9 +274,9 @@ export default function GuidePage() {
                                         <span className="px-2 py-0.5 bg-blue-100 dark:bg-blue-950 text-blue-700 dark:text-blue-300 text-[9px] font-black uppercase rounded">ADDITIVE [PGK_ADDITIVE]</span>
                                     </div>
                                     <p className="text-xs font-bold text-slate-600 dark:text-slate-300">
-                                        Penilaian bersifat proporsional murni. Nilai diberikan berdasarkan persentase jawaban benar yang berhasil dicentang, tanpa penalti jika memilih opsi yang salah.
+                                        Nilai diberikan proporsional dari kunci yang berhasil dicentang, lalu dikurangi opsi salah secara proporsional. Mencentang semua opsi menghasilkan 0 poin.
                                     </p>
-                                    <p className="text-[10px] text-slate-400 font-bold mt-2 italic">Formula: (Benar Terpilih / Total Kunci Benar) * Poin</p>
+                                    <p className="text-[10px] text-slate-400 font-bold mt-2 italic">Formula: Max(0, (Benar Terpilih / Total Kunci) − (Salah Terpilih / Total Distraktor)) * Poin</p>
                                 </div>
 
                                 <div className="border border-slate-100 dark:border-slate-700 p-5 rounded-2xl bg-slate-50 dark:bg-slate-900/30">
@@ -286,7 +286,7 @@ export default function GuidePage() {
                                     <p className="text-xs font-bold text-slate-600 dark:text-slate-300">
                                         Penilaian proporsional dengan **penalti pengurangan**. Opsi salah yang dicentang akan mengurangi poin dari jawaban benar yang berhasil dicentang.
                                     </p>
-                                    <p className="text-[10px] text-slate-400 font-bold mt-2 italic">Formula: [Max(0, Benar Terpilih - Salah Terpilih) / Total Kunci Benar] * Poin</p>
+                                    <p className="text-[10px] text-slate-400 font-bold mt-2 italic">Formula: Max(0, (Benar Terpilih / Total Kunci) − (Salah Terpilih / Total Distraktor)) * Poin</p>
                                 </div>
                             </div>
                         </div>
@@ -298,14 +298,14 @@ export default function GuidePage() {
                     <div className="space-y-8 animate-fade-in">
                         <div>
                             <h2 className="text-xl font-black text-slate-800 dark:text-white uppercase tracking-tight mb-2">Benar / Salah (True or False)</h2>
-                            <p className="text-sm text-slate-400 font-bold">Sistem akan mengenali tipe soal ini secara otomatis bila hanya terdapat tepat dua opsi bertuliskan "Benar" dan "Salah".</p>
+                            <p className="text-sm text-slate-400 font-bold">Sistem akan mengenali tipe soal ini secara otomatis bila hanya terdapat tepat dua opsi bertuliskan &quot;Benar&quot; dan &quot;Salah&quot;.</p>
                         </div>
 
                         <div className="grid grid-cols-1 lg:grid-cols-2 gap-8">
                             <div className="space-y-4">
                                 <h3 className="text-xs font-black text-indigo-600 dark:text-indigo-400 uppercase tracking-widest">Contoh Format Penulisan (DOCX)</h3>
                                 <div className="bg-slate-900 text-slate-100 p-5 rounded-2xl font-mono text-xs overflow-x-auto border border-slate-800 leading-relaxed">
-                                    <p className="text-slate-500 mb-2"># Pastikan penulisan opsi persis "Benar" dan "Salah"</p>
+                                    <p className="text-slate-500 mb-2"># Pastikan penulisan opsi persis &quot;Benar&quot; dan &quot;Salah&quot;</p>
                                     <p className="text-yellow-400">[Multiple Choice]</p>
                                     <p className="text-white mt-2">3. Ibu kota dari negara Prancis adalah kota Paris.</p>
                                     <p className="text-slate-400 font-bold">[OPT]</p>
@@ -456,7 +456,7 @@ export default function GuidePage() {
                                     <div className="mt-4 space-y-2 text-xs font-bold">
                                         <label className="text-slate-400 block mb-1">Jawaban Siswa:</label>
                                         <div className="w-full h-24 p-3 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl text-slate-700 dark:text-slate-350 italic">
-                                            "Proses fotosintesis memerlukan cahaya matahari dan klorofil di daun..."
+                                            &quot;Proses fotosintesis memerlukan cahaya matahari dan klorofil di daun...&quot;
                                         </div>
                                     </div>
                                 </div>
