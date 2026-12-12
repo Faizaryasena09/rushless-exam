@@ -62,6 +62,14 @@ RUN mkdir -p /app/cli-deps && \
     npm install --omit=dev --no-audit --no-fund \
       mysql2@^3.15.3 ioredis@^5.10.0 adm-zip@^0.5.16 bcryptjs@^3.0.3
 
+# Prioritaskan dependency CLI lengkap di /app/rhsls/node_modules.
+# Ini mencegah Node memakai paket parsial dari standalone /app/node_modules.
+RUN mkdir -p /app/rhsls/node_modules && \
+    ln -sfn /app/cli-deps/node_modules/ioredis /app/rhsls/node_modules/ioredis && \
+    ln -sfn /app/cli-deps/node_modules/mysql2 /app/rhsls/node_modules/mysql2 && \
+    ln -sfn /app/cli-deps/node_modules/adm-zip /app/rhsls/node_modules/adm-zip && \
+    ln -sfn /app/cli-deps/node_modules/bcryptjs /app/rhsls/node_modules/bcryptjs
+
 # Wrapper agar NODE_PATH hanya berlaku untuk rhsls, bukan server Next.js.
 RUN chmod +x /app/rhsls.js && \
     printf '%s\n' '#!/bin/sh' 'NODE_PATH=/app/cli-deps/node_modules exec node /app/rhsls.js "$@"' > /usr/local/bin/rhsls && \
