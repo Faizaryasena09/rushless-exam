@@ -16,6 +16,10 @@ export async function GET(request) {
     return NextResponse.json({ message: 'Unauthorized or Session Expired' }, { status: 401 });
   }
 
+  if (!['admin', 'teacher'].includes(session.user.roleName)) {
+    return NextResponse.json({ message: 'Forbidden' }, { status: 403 });
+  }
+
   const { searchParams } = new URL(request.url);
   const examId = Number.parseInt(searchParams.get('examId') || '', 10);
   if (!Number.isInteger(examId) || examId <= 0) {

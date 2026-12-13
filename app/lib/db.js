@@ -2032,7 +2032,7 @@ export async function setupDatabase() {
         `);
     console.log('Table "rhs_deleted_exams_archive" created or already exists.');
 
-    // Create the 'rhs_launch_tokens' table for ExamSafer handoff
+    // Create the 'rhs_launch_tokens' table for RushlessSafer handoff
     await connection.query(`
             CREATE TABLE IF NOT EXISTS rhs_launch_tokens (
                 token VARCHAR(255) PRIMARY KEY,

@@ -1150,6 +1150,10 @@ export default function ExamsPage() {
     const processExamsData = (data) => {
       if (!isMounted) return;
 
+      // Sinyal SSE seperti refresh_signal / force_submit_signal tidak membawa
+      // daftar ujian. Abaikan agar state `exams` tidak berubah menjadi undefined.
+      if (!data || !Array.isArray(data.exams)) return;
+
       const { exams: examsData, categories: categoriesDataList } = data;
       setExams(examsData);
 
@@ -1454,7 +1458,7 @@ return (
 
       <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] text-slate-500 dark:text-slate-400">
 <span className="font-semibold">Keterangan:</span>
-        <span>{filteredExams.length} dari {exams.length} ujian ditampilkan</span>
+        <span>{filteredExams.length} dari {(exams || []).length} ujian ditampilkan</span>
         {!isStudent && archiveFilter === 'archived' && looseArchivedExams.length > 0 && (
           <span>· ujian tanpa kategori terarsip ditampilkan langsung, tanpa accordion</span>
         )}

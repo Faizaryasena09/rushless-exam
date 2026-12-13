@@ -228,6 +228,7 @@ body {
     padding: 0 !important;
     width: 100% !important;
     max-width: none !important;
+    overflow: visible !important;
     break-after: page;
   }
 

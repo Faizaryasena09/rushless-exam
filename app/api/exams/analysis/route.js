@@ -19,6 +19,16 @@ function parsePositiveId(value) {
   return Number.isInteger(id) && id > 0 ? id : null;
 }
 
+function safeParseJson(value) {
+  if (!value) return {};
+  if (typeof value === 'object') return value;
+  try {
+    return JSON.parse(value);
+  } catch {
+    return {};
+  }
+}
+
 /**
  * Analisis butir soal & psikometri untuk satu ujian.
  * Hanya membaca tabel eksisting — tidak ada perubahan skema.
@@ -146,14 +156,16 @@ export async function GET(request) {
     }
 
     const examResult = await query({
-        query: `SELECT scoring_mode, show_analysis FROM rhs_exams e
+        query: `SELECT scoring_mode, show_analysis, show_result FROM rhs_exams e
                 LEFT JOIN rhs_exam_settings s ON s.exam_id = e.id
                 WHERE e.id = ?`,
         values: [attempt.exam_id]
     });
     const scoringMode = examResult[0]?.scoring_mode || 'percentage';
     const showAnalysisForStudent = Boolean(examResult[0]?.show_analysis);
+    const showResultForStudent = Boolean(examResult[0]?.show_result);
     const canRevealAnswers = session.user.roleName !== 'student' || showAnalysisForStudent;
+    const canSeeScore = session.user.roleName !== 'student' || showResultForStudent;
 
     // 2. Get All Questions for this Exam
     // We need the question text and correct option (since this is analysis, we show correct answers)
@@ -198,7 +210,9 @@ export async function GET(request) {
         canRevealAnswers,
     });
 
-    // 4. Combine Data
+    // 4. Combine Data. Kunci jawaban hanya dikirim bila siswa memang diizinkan
+    // melihat analisis (show_analysis). Tanpa filter ini, endpoint bisa dipanggil
+    // langsung untuk membocorkan kunci meski UI menyembunyikannya.
     const analysis = questions.map(q => {
         const studentAns = studentAnswerMap[q.id];
         const isMatrix = q.question_type === MATRIX_TYPE;
@@ -206,26 +220,28 @@ export async function GET(request) {
             questionId: q.id,
             questionText: q.question_text,
             questionType: q.question_type,
-            options: JSON.parse(q.options || '{}'),
+            options: safeParseJson(q.options),
             // Untuk tabel pernyataan, baris + kunci per baris ikut dikirim supaya
             // kartu review bisa menandai jawaban benar per baris.
             matrixItems: isMatrix ? normalizeMatrixItems(q.matrix_items) : null,
-            matrixKeys: isMatrix ? getMatrixKeys(q.scoring_metadata) : null,
-            correctAnswer: q.correct_option,
+            matrixKeys: isMatrix && canRevealAnswers ? getMatrixKeys(q.scoring_metadata) : null,
+            correctAnswer: canRevealAnswers ? q.correct_option : null,
             studentAnswer: studentAns ? studentAns.selected_option : null,
-            isCorrect: studentAns ? Boolean(studentAns.is_correct) : false,
+            isCorrect: studentAns && canRevealAnswers ? Boolean(studentAns.is_correct) : false,
             points: q.points || 1.0,
-            scoreEarned: studentAns ? studentAns.score_earned : 0.0,
-            manualScore: studentAns?.manual_score ?? null,
-            gradedBy: studentAns?.graded_by ?? null,
-            gradedAt: studentAns?.graded_at ?? null,
-            gradingNote: studentAns?.grading_note ?? null,
-            scoringStrategy: q.scoring_strategy
+            scoreEarned: studentAns && canRevealAnswers ? studentAns.score_earned : null,
+            manualScore: canRevealAnswers ? (studentAns?.manual_score ?? null) : null,
+            gradedBy: canRevealAnswers ? (studentAns?.graded_by ?? null) : null,
+            gradedAt: canRevealAnswers ? (studentAns?.graded_at ?? null) : null,
+            gradingNote: canRevealAnswers ? (studentAns?.grading_note ?? null) : null,
+            scoringStrategy: canRevealAnswers ? q.scoring_strategy : null
         };
     });
 
     return NextResponse.json({
-        score: attempt.score,
+        score: canSeeScore ? attempt.score : null,
+        showResult: canSeeScore,
+        showAnalysis: canRevealAnswers,
         scoringMode: scoringMode,
         analysis: analysis,
         diagnostic,

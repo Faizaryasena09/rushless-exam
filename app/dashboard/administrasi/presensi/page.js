@@ -226,6 +226,14 @@ export default function PresensiPage() {
     + (showSignatureColumn ? 1 : 0)
     + (showRemarksColumn ? 1 : 0);
 
+  if (!authorized) {
+    return (
+      <div className="min-h-[40vh] grid place-items-center text-sm text-slate-500 dark:text-slate-400">
+        Memeriksa hak akses...
+      </div>
+    );
+  }
+
   return (
     <div className="space-y-5">
       <style dangerouslySetInnerHTML={{ __html: `
