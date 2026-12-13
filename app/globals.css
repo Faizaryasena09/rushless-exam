@@ -163,3 +163,79 @@ body {
     animation: none !important;
   }
 }
+/* ---------- Print: dokumen Administrasi Ujian ---------- */
+@media print {
+  @page {
+    size: A4 portrait;
+    margin: 8mm;
+  }
+
+  html,
+  body {
+    background: #ffffff !important;
+    color: #0f172a !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+  }
+
+  /* Pure clean print: hanya #print-area yang terlihat. */
+  body * {
+    visibility: hidden !important;
+  }
+
+  #print-area,
+  #print-area * {
+    visibility: visible !important;
+  }
+
+  #print-area {
+    position: static !important;
+    left: auto !important;
+    top: auto !important;
+    width: 100% !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    background: #ffffff !important;
+  }
+
+  aside,
+  header,
+  footer,
+  [data-sonner-toaster],
+  .sonner-toaster,
+  .print-hidden,
+  .no-print {
+    display: none !important;
+  }
+
+  .dashboard-shell,
+  .dashboard-content,
+  .dashboard-main,
+  .dashboard-container {
+    display: contents !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    overflow: visible !important;
+    background: transparent !important;
+  }
+
+  .print-page {
+    box-shadow: none !important;
+    border: 0 !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    width: 100% !important;
+    max-width: none !important;
+    break-after: page;
+  }
+
+  .print-page:last-child {
+    break-after: auto;
+  }
+
+  .print-avoid-break {
+    break-inside: avoid;
+  }
+}

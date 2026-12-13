@@ -169,9 +169,9 @@ export default function DashboardLayout({ children }) {
 
   return (
     <UserProvider value={{ user, loading }}>
-      <div className="relative flex h-screen bg-gray-100 dark:bg-slate-900 overflow-hidden">
+      <div className="dashboard-shell relative flex h-screen bg-gray-100 dark:bg-slate-900 overflow-hidden">
         {(!isStudent && !isPreview && !isExamTaking && !isHasil) && <Sidebar sidebarOpen={sidebarOpen} setSidebarOpen={setSidebarOpen} license={license} />}
-        <div className={`flex-1 flex flex-col transition-all duration-300 ${(sidebarOpen && !isStudent && !isPreview && !isExamTaking && !isHasil) ? 'lg:ml-64' : ''}`}>
+        <div className={`dashboard-content flex-1 flex flex-col transition-all duration-300 ${(sidebarOpen && !isStudent && !isPreview && !isExamTaking && !isHasil) ? 'lg:ml-64' : ''}`}>
           {(!isPreview && !isExamTaking && !isHasil) && (
             <Header
               user={user}
@@ -180,10 +180,10 @@ export default function DashboardLayout({ children }) {
               showToggleButton={!isStudent}
             />
           )}
-          <main className="flex-1 overflow-x-hidden overflow-y-auto">
-            <div className={`w-full ${(isPreview || isExamTaking || isHasil) ? 'px-0 py-0' : 'px-4 sm:px-6 py-4 sm:py-8'}`}>
+          <main className="dashboard-main flex-1 overflow-x-hidden overflow-y-auto">
+            <div className={`dashboard-container w-full ${(isPreview || isExamTaking || isHasil) ? 'px-0 py-0' : 'px-4 sm:px-6 py-4 sm:py-8'}`}>
               {license && license.status !== 'active' && (
-                <div className="mb-4 rounded-2xl border border-rose-200 dark:border-rose-900/60 bg-rose-50 dark:bg-rose-950/30 px-4 py-3 flex items-start gap-3">
+                <div className="print-hidden mb-4 rounded-2xl border border-rose-200 dark:border-rose-900/60 bg-rose-50 dark:bg-rose-950/30 px-4 py-3 flex items-start gap-3">
                   <span className="mt-0.5 grid place-items-center w-7 h-7 rounded-lg bg-rose-100 dark:bg-rose-950/60 text-rose-600 dark:text-rose-400 text-xs font-black">!</span>
                   <div className="min-w-0">
                     <p className="text-sm font-extrabold text-rose-800 dark:text-rose-200">

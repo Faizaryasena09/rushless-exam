@@ -20,6 +20,7 @@ __pycache__/
 
 # rhsls backup
 /backups
+/backups/migrations/
 *.rhsls-backup.zip
 
 # next.js

@@ -114,6 +114,9 @@ export default function ExamResultsPage() {
 
     const classOptions = useMemo(() => {
         if (!resultsData) return [];
+        if (Array.isArray(resultsData.classes) && resultsData.classes.length > 0) {
+            return ['all', ...resultsData.classes];
+        }
         const classes = new Set(resultsData.results.map(r => r.className));
         return ['all', ...Array.from(classes)];
     }, [resultsData]);

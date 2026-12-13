@@ -5,10 +5,20 @@
  */
 export async function register() {
     if (process.env.NEXT_RUNTIME === 'nodejs') {
-        const { ensureActivityLogsSchema } = await import('@/app/lib/activity-log-schema');
-        ensureActivityLogsSchema().catch((err) => {
-            console.error('[Instrumentation] Gagal menyiapkan skema activity log:', err.message);
-        });
+        try {
+            const { ensureDatabaseReady } = await import('@/app/lib/db');
+            await ensureDatabaseReady();
+            console.log('[Instrumentation] Auto-init & auto-migrate database selesai.');
+        } catch (err) {
+            console.warn('[Instrumentation] Auto-init database belum berhasil (akan dicoba lagi lewat query):', err?.message || err);
+        }
+
+        try {
+            const { ensureActivityLogsSchema } = await import('@/app/lib/activity-log-schema');
+            await ensureActivityLogsSchema();
+        } catch (err) {
+            console.warn('[Instrumentation] Gagal menyiapkan skema activity log:', err?.message || err);
+        }
     }
 }
 

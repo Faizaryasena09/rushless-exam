@@ -323,6 +323,7 @@ function GuideModal({ isOpen, onClose }) {
 export default function ControlPanel() {
     const { timezone: appTimezone } = useLanguage();
     const [students, setStudents] = useState([]);
+    const [rooms, setRooms] = useState([]);
     const [loading, setLoading] = useState(true);
     const [lastUpdated, setLastUpdated] = useState(new Date());
     const [sseStatus, setSseStatus] = useState('connecting');
@@ -330,6 +331,7 @@ export default function ControlPanel() {
     const [logStudent, setLogStudent] = useState(null);
     const [searchTerm, setSearchTerm] = useState('');
     const [selectedClass, setSelectedClass] = useState('All');
+    const [selectedRoom, setSelectedRoom] = useState('All');
     const [sortConfig, setSortConfig] = useState({ key: 'name', direction: 'asc' });
     const [onlineFirst, setOnlineFirst] = useState(false);
     const [sseLog, setSseLog] = useState(null);
@@ -372,6 +374,9 @@ export default function ControlPanel() {
                         setRedisActive(data.redisActive ?? true);
                         setLastUpdated(new Date());
                     }
+                    if (data.rooms) {
+                        setRooms(data.rooms);
+                    }
                     if (data.answers) {
                         setLiveAnswers(data.answers);
                     }
@@ -405,6 +410,7 @@ export default function ControlPanel() {
             if (res.ok) {
                 const data = await res.json();
                 setStudents(data.students || []);
+                setRooms(data.rooms || []);
                 setLastUpdated(new Date());
             }
         } catch (error) {
@@ -442,7 +448,12 @@ export default function ControlPanel() {
         const matchesClass = selectedClass === 'All' || student.class_name === selectedClass;
         const matchesSearch = student.name?.toLowerCase().includes(searchTerm.toLowerCase()) ||
                               student.username?.toLowerCase().includes(searchTerm.toLowerCase());
-        return matchesClass && matchesSearch;
+        const matchesRoom = selectedRoom === 'All'
+            ? true
+            : selectedRoom === 'Unassigned'
+                ? !student.room_id
+                : String(student.room_id) === String(selectedRoom);
+        return matchesClass && matchesSearch && matchesRoom;
     });
 
     const activeStudents = useMemo(
@@ -785,6 +796,19 @@ export default function ControlPanel() {
                         >
                             {classes.map(c => <option key={c} value={c}>{c === 'All' ? 'Semua Kelas' : c}</option>)}
                         </select>
+                        <select
+                            value={selectedRoom}
+                            onChange={(e) => setSelectedRoom(e.target.value)}
+                            className="px-4 py-2 bg-slate-50 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-700 rounded-xl text-sm w-full sm:w-52 outline-none focus:border-indigo-400 dark:focus:border-indigo-600 focus:ring-4 focus:ring-indigo-500/20 transition-colors"
+                        >
+                            <option value="All">Semua Ruang</option>
+                            {rooms.map(room => (
+                                <option key={room.id} value={room.id}>
+                                    {room.name}{room.wave_name ? ` (${room.wave_name})` : ''}
+                                </option>
+                            ))}
+                            <option value="Unassigned">Belum Punya Ruang</option>
+                        </select>
                         <button 
                             onClick={() => {
                                 setOnlineFirst(prev => !prev);
@@ -898,7 +922,14 @@ export default function ControlPanel() {
                                         </span>
                                         <div>
                                             <div className="text-sm font-bold text-slate-900 dark:text-white uppercase truncate max-w-[150px]">{s.name || s.username}</div>
-                                            <div className="text-[10px] text-slate-500 dark:text-slate-400">{s.class_name}</div>
+                                            <div className="mt-0.5 flex flex-wrap items-center gap-1 text-[10px] text-slate-500 dark:text-slate-400">
+                                                <span>{s.class_name || '-'}</span>
+                                                {s.room_name && (
+                                                    <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md border border-indigo-200 dark:border-indigo-900/60 bg-indigo-50 dark:bg-indigo-950/30 text-indigo-700 dark:text-indigo-300 font-semibold">
+                                                        {s.participant_number ? `${s.participant_number} • ` : ''}{s.room_name}{s.wave_name ? ` (${s.wave_name})` : ''}
+                                                    </span>
+                                                )}
+                                            </div>
                                         </div>
                                     </div>
                                 </td>
@@ -1006,7 +1037,14 @@ export default function ControlPanel() {
                                 </span>
                                 <div className="min-w-0">
                                     <div className="text-sm font-bold text-slate-900 dark:text-white uppercase truncate">{s.name || s.username}</div>
-                                    <div className="text-[10px] text-slate-500 dark:text-slate-400">{s.class_name}</div>
+                                    <div className="mt-0.5 flex flex-wrap items-center gap-1 text-[10px] text-slate-500 dark:text-slate-400">
+                                        <span>{s.class_name || '-'}</span>
+                                        {s.room_name && (
+                                            <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md border border-indigo-200 dark:border-indigo-900/60 bg-indigo-50 dark:bg-indigo-950/30 text-indigo-700 dark:text-indigo-300 font-semibold">
+                                                {s.participant_number ? `${s.participant_number} • ` : ''}{s.room_name}{s.wave_name ? ` (${s.wave_name})` : ''}
+                                            </span>
+                                        )}
+                                    </div>
                                 </div>
                             </div>
                             <div className="flex flex-wrap gap-1 justify-end shrink-0">

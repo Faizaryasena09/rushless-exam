@@ -11,6 +11,13 @@ async function getSession(request) {
   return await getIronSession(cookieStore, sessionOptions);
 }
 
+async function loadControlRooms() {
+  return query({
+    query: `SELECT id, name, wave_name FROM rhs_exam_rooms ORDER BY wave_name ASC, name ASC, id ASC`,
+    values: [],
+  });
+}
+
 export async function GET(request) {
   const session = await getSession(request);
 
@@ -52,7 +59,7 @@ export async function GET(request) {
 
       // Teacher has no assigned classes — return empty list
       if (teacherClassIds.length === 0) {
-        return NextResponse.json({ students: [] });
+        return NextResponse.json({ students: [], rooms: await loadControlRooms() });
       }
     }
 
@@ -66,6 +73,7 @@ export async function GET(request) {
             u.id, u.username, u.name, u.role, u.is_locked, u.class_id, u.is_online_realtime,
             UNIX_TIMESTAMP(u.last_activity) as last_activity_ts,
             c.class_name,
+            erm.room_id, er.name as room_name, er.wave_name, erm.participant_number,
             ea.id as attempt_id,
             ea.status as attempt_status,
             ea.time_extension,
@@ -80,6 +88,8 @@ export async function GET(request) {
               WHERE ea3.user_id = u.id AND ea3.status = 'in_progress') as in_progress_count
         FROM rhs_users u
         LEFT JOIN rhs_classes c ON u.class_id = c.id
+        LEFT JOIN rhs_exam_room_members erm ON erm.user_id = u.id
+        LEFT JOIN rhs_exam_rooms er ON er.id = erm.room_id
         LEFT JOIN rhs_exam_attempts ea ON ea.id = (
             SELECT ea2.id
             FROM rhs_exam_attempts ea2
@@ -147,6 +157,10 @@ export async function GET(request) {
         username: s.username,
         name: s.name,
         class_name: s.class_name,
+        room_id: s.room_id || null,
+        room_name: s.room_name || null,
+        wave_name: s.wave_name || null,
+        participant_number: s.participant_number || null,
         is_locked: !!s.is_locked,
         is_violation_locked: !!s.is_violation_locked,
         is_online: isOnline,
@@ -160,7 +174,7 @@ export async function GET(request) {
       };
     });
 
-    const responseData = { students: processedStudents };
+    const responseData = { students: processedStudents, rooms: await loadControlRooms() };
 
     // 4. Update Redis Cache
     if (redisReady) {

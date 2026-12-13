@@ -3,7 +3,7 @@
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import { useEffect, useState } from 'react';
-import { Presentation, ChevronDown } from 'lucide-react';
+import { Presentation, ChevronDown, IdCard, ClipboardList, ScrollText, DoorOpen } from 'lucide-react';
 import { useLanguage } from '@/app/context/LanguageContext';
 import { useUser } from '@/app/context/UserContext';
 import { htmlToPlainText } from '@/app/lib/utils';
@@ -68,7 +68,11 @@ const Icons = {
     <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
       <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M19 11H5m14 0a2 2 0 012 2v6a2 2 0 01-2 2H5a2 2 0 01-2-2v-6a2 2 0 012-2m14 0V9a2 2 0 00-2-2M5 11V9a2 2 0 012-2m0 0V5a2 2 0 012-2h6a2 2 0 012 2v2M7 7h10" />
     </svg>
-  )
+  ),
+  ParticipantCards: () => <IdCard className="w-5 h-5" />,
+  Rooms: () => <DoorOpen className="w-5 h-5" />,
+  Attendance: () => <ClipboardList className="w-5 h-5" />,
+  ExamMinutes: () => <ScrollText className="w-5 h-5" />,
 };
 
 const Sidebar = ({ sidebarOpen, setSidebarOpen, license = null }) => {
@@ -78,7 +82,7 @@ const Sidebar = ({ sidebarOpen, setSidebarOpen, license = null }) => {
   const licenseActive = !license || license.status === 'active';
   const [branding, setBranding] = useState({ site_name: 'Rushless Exam', site_logo: '/favicon.ico' });
   // null = mengikuti status anak menu (terbuka otomatis bila anak aktif)
-  const [sectionState, setSectionState] = useState({ academic: null, exams: null });
+  const [sectionState, setSectionState] = useState({ academic: null, exams: null, administrasi: null });
   
   const userRole = user?.roleName;
   const siteName = htmlToPlainText(branding?.site_name) || 'Rushless Exam';
@@ -102,7 +106,7 @@ const Sidebar = ({ sidebarOpen, setSidebarOpen, license = null }) => {
   useEffect(() => {
     const handleKey = (e) => {
       if (e.key === 'Escape') {
-        setSectionState({ academic: false, exams: false });
+        setSectionState({ academic: false, exams: false, administrasi: false });
       }
     };
     document.addEventListener('keydown', handleKey);
@@ -131,6 +135,13 @@ const Sidebar = ({ sidebarOpen, setSidebarOpen, license = null }) => {
     { href: '/dashboard/exams/control', label: t('nav_exam_control'), icon: Icons.Control, roles: ['admin', 'teacher'] },
   ].filter(link => licenseActive && (!link.roles || link.roles.includes(userRole)));
 
+  const administrasiLinks = [
+    { href: '/dashboard/administrasi/ruang', label: t('nav_room_management'), icon: Icons.Rooms, roles: ['admin', 'teacher'] },
+    { href: '/dashboard/administrasi/kartu-peserta', label: t('nav_participant_cards'), icon: Icons.ParticipantCards, roles: ['admin', 'teacher'] },
+    { href: '/dashboard/administrasi/presensi', label: t('nav_attendance_sheet'), icon: Icons.Attendance, roles: ['admin', 'teacher'] },
+    { href: '/dashboard/administrasi/berita-acara', label: t('nav_exam_minutes'), icon: Icons.ExamMinutes, roles: ['admin', 'teacher'] },
+  ].filter(link => licenseActive && link.roles.includes(userRole));
+
   const adminLinks = [
     { href: '/dashboard/web-settings', label: t('nav_admin_tools'), icon: Icons.Settings, roles: ['admin'] },
     {
@@ -155,6 +166,7 @@ const Sidebar = ({ sidebarOpen, setSidebarOpen, license = null }) => {
 
   const academicOpen = sectionState.academic ?? hasActiveChild(academicLinks);
   const examsOpen = sectionState.exams ?? hasActiveChild(examSubLinks);
+  const administrasiOpen = sectionState.administrasi ?? hasActiveChild(administrasiLinks);
 
   const toggleSection = (key, fallback) => {
     setSectionState(prev => ({ ...prev, [key]: !(prev[key] ?? fallback) }));
@@ -232,6 +244,17 @@ const Sidebar = ({ sidebarOpen, setSidebarOpen, license = null }) => {
                 onToggle={() => toggleSection('exams', hasActiveChild(examSubLinks))}
               >
                 {examSubLinks.map((link) => (
+                  <NavItem key={link.href} link={link} active={isLinkActive(link)} nested />
+                ))}
+              </NavSection>
+
+              <NavSection
+                label={t('nav_exam_administration')}
+                icon={<Icons.ExamMinutes />}
+                open={administrasiOpen}
+                onToggle={() => toggleSection('administrasi', hasActiveChild(administrasiLinks))}
+              >
+                {administrasiLinks.map((link) => (
                   <NavItem key={link.href} link={link} active={isLinkActive(link)} nested />
                 ))}
               </NavSection>

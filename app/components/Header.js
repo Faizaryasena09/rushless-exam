@@ -18,6 +18,10 @@ import {
 
 // Label halaman untuk ditampilkan di header
 const PAGE_TITLES = [
+    { match: '/dashboard/administrasi/ruang', label: 'Kelola Ruang' },
+    { match: '/dashboard/administrasi/kartu-peserta', label: 'Kartu Ujian Peserta' },
+    { match: '/dashboard/administrasi/presensi', label: 'Lembar Presensi' },
+    { match: '/dashboard/administrasi/berita-acara', label: 'Berita Acara Ujian' },
     { match: '/dashboard/exams/questions', label: 'Kelola Soal' },
     { match: '/dashboard/exams/questions', label: 'Panduan Soal' },
     { match: '/dashboard/exams/results', label: 'Hasil Ujian' },

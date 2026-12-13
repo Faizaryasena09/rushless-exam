@@ -37,12 +37,36 @@ export async function GET(request) {
             return NextResponse.json({ message: 'Exam not found' }, { status: 404 });
         }
 
+        const examClasses = await query({
+            query: `
+                SELECT c.id, c.class_name
+                FROM rhs_exam_classes ec
+                INNER JOIN rhs_classes c ON c.id = ec.class_id
+                WHERE ec.exam_id = ?
+                ORDER BY c.class_name ASC
+            `,
+            values: [examId]
+        });
+        const registeredClassIds = examClasses.map((row) => Number(row.id)).filter((id) => Number.isInteger(id) && id > 0);
+        const registeredClassNames = examClasses.map((row) => row.class_name);
+
         // Query 2: Get all questions for the exam to get total count
         const allQuestions = await query({
             query: 'SELECT id FROM rhs_exam_questions WHERE exam_id = ?',
             values: [examId]
         });
         const totalQuestions = allQuestions.length;
+
+        // Ujian tanpa kelas terdaftar tidak boleh menarik seluruh siswa sekolah.
+        if (registeredClassIds.length === 0) {
+            return NextResponse.json({
+                examName: examDetails[0].exam_name,
+                scoringMode: examDetails[0].scoring_mode || 'percentage',
+                totalQuestions,
+                classes: [],
+                results: [],
+            });
+        }
 
         // Query 3: Get answer counts per attempt.
         // Dihitung dari score_earned, bukan is_correct 0/1, supaya nilai parsial
@@ -132,15 +156,26 @@ export async function GET(request) {
             return acc;
         }, {});
 
-        // Query 5: Get all students to include those who haven't taken the exam
+        // Query 5: Siswa hanya dari kelas terdaftar pada ujian, ditambah siswa
+        // yang sudah punya attempt di ujian ini agar riwayat nilainya tidak
+        // hilang jika kelasnya berubah setelah ujian.
+        const classPlaceholders = registeredClassIds.map(() => '?').join(', ');
         const allStudents = await query({
             query: `
                 SELECT u.id, u.username, u.name, c.class_name 
                 FROM rhs_users u 
                 LEFT JOIN rhs_classes c ON u.class_id = c.id 
-                WHERE u.role = 'student' 
+                WHERE u.role = 'student'
+                  AND (
+                    u.class_id IN (${classPlaceholders})
+                    OR EXISTS (
+                        SELECT 1 FROM rhs_exam_attempts ea
+                        WHERE ea.user_id = u.id AND ea.exam_id = ?
+                    )
+                  )
                 ORDER BY c.class_name, u.name, u.username ASC
             `,
+            values: [...registeredClassIds, examId],
         });
 
         allStudents.forEach(student => {
@@ -167,6 +202,7 @@ export async function GET(request) {
             examName: examDetails[0].exam_name,
             scoringMode: examDetails[0].scoring_mode || 'percentage',
             totalQuestions: totalQuestions,
+            classes: registeredClassNames,
             results: detailedResults,
         };
 

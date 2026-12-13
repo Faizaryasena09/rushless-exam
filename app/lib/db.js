@@ -1,4 +1,9 @@
 import mysql from "mysql2/promise";
+import mysqlBase from "mysql2";
+import fs from "node:fs";
+import path from "node:path";
+import zlib from "node:zlib";
+import { spawn } from "node:child_process";
 import { recordInfraError } from "./log-fallback";
 import { timeZoneOffsetLabel } from "./timezone";
 
@@ -218,9 +223,9 @@ function normalizeError(error) {
   return wrapped;
 }
 
-// Function to execute single queries using the pool
-// Set `one: true` untuk langsung menerima baris pertama (atau null bila kosong).
-export async function query({ query, values = [], one = false }) {
+// Low-level query. Dipakai internal migrasi agar tidak memicu ensureDatabaseReady()
+// secara rekursif. Kode aplikasi wajib memakai `query()` di bawah.
+async function queryRaw({ query, values = [], one = false }) {
   for (let attempt = 0; attempt < 2; attempt++) {
     let connection;
     try {
@@ -244,6 +249,940 @@ export async function query({ query, values = [], one = false }) {
   }
 }
 
+// Wrapper publik: memastikan database & skema siap sebelum query pertama.
+export async function query(args) {
+  if (!args?.bypassReady) {
+    await ensureDatabaseReady();
+  }
+  return queryRaw(args);
+}
+
+// ---------------------------------------------------------------------------
+// Auto-initialize & auto-migrate (additive only)
+// ---------------------------------------------------------------------------
+// Daftar CREATE TABLE IF NOT EXISTS. Tidak ada DROP/TRUNCATE/MODIFY destruktif.
+const SCHEMA_TABLES = [
+  {
+    name: 'rhs_classes',
+    sql: `CREATE TABLE IF NOT EXISTS rhs_classes (
+      id INT AUTO_INCREMENT PRIMARY KEY,
+      class_name VARCHAR(255) NOT NULL UNIQUE
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
+  },
+  {
+    name: 'rhs_users',
+    sql: `CREATE TABLE IF NOT EXISTS rhs_users (
+      id INT AUTO_INCREMENT PRIMARY KEY,
+      username VARCHAR(255) NOT NULL UNIQUE,
+      password VARCHAR(255) NOT NULL,
+      role ENUM('admin', 'teacher', 'student') NOT NULL,
+      class_id INT,
+      session_id VARCHAR(255),
+      last_activity DATETIME,
+      is_locked BOOLEAN NOT NULL DEFAULT FALSE,
+      is_online_realtime BOOLEAN DEFAULT 0,
+      last_login DATETIME NULL DEFAULT NULL,
+      name VARCHAR(255) NULL,
+      createdAt TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+      failed_login_attempts INT DEFAULT 0,
+      locked_until TIMESTAMP NULL DEFAULT NULL,
+      refresh_requested_at TIMESTAMP NULL DEFAULT NULL,
+      FOREIGN KEY (class_id) REFERENCES rhs_classes(id) ON DELETE SET NULL
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
+  },
+  {
+    name: 'rhs_exams',
+    sql: `CREATE TABLE IF NOT EXISTS rhs_exams (
+      id INT AUTO_INCREMENT PRIMARY KEY,
+      exam_name VARCHAR(255) NOT NULL,
+      description TEXT,
+      timer_mode ENUM('sync', 'async') NOT NULL DEFAULT 'sync',
+      duration_minutes INT DEFAULT 60,
+      max_attempts INT DEFAULT 1,
+      created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+      shuffle_questions BOOLEAN NOT NULL DEFAULT FALSE,
+      shuffle_answers BOOLEAN NOT NULL DEFAULT FALSE,
+      min_time_minutes INT DEFAULT 0,
+      is_hidden BOOLEAN NOT NULL DEFAULT FALSE,
+      scoring_mode ENUM('percentage', 'raw') NOT NULL DEFAULT 'raw',
+      total_target_score FLOAT DEFAULT 100,
+      auto_distribute TINYINT(1) DEFAULT 1,
+      category_id INT DEFAULT NULL,
+      subject_id INT DEFAULT NULL,
+      is_archived TINYINT(1) NOT NULL DEFAULT 0,
+      archived_at DATETIME NULL DEFAULT NULL,
+      allow_calculator TINYINT(1) NOT NULL DEFAULT 0,
+      allow_scratchpad TINYINT(1) NOT NULL DEFAULT 0
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
+  },
+  {
+    name: 'rhs_exam_settings',
+    sql: `CREATE TABLE IF NOT EXISTS rhs_exam_settings (
+      id INT AUTO_INCREMENT PRIMARY KEY,
+      exam_id INT NOT NULL UNIQUE,
+      start_time DATETIME,
+      end_time DATETIME,
+      require_seb BOOLEAN DEFAULT FALSE,
+      seb_config_key VARCHAR(255),
+      show_instructions BOOLEAN DEFAULT FALSE,
+      instruction_type ENUM('template', 'custom') DEFAULT 'template',
+      custom_instructions TEXT,
+      show_result BOOLEAN DEFAULT FALSE,
+      show_analysis BOOLEAN DEFAULT FALSE,
+      created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+      updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+      require_safe_browser BOOLEAN DEFAULT FALSE,
+      require_all_answered TINYINT(1) NOT NULL DEFAULT 0,
+      require_token TINYINT(1) NOT NULL DEFAULT 0,
+      token_type ENUM('static', 'auto') NOT NULL DEFAULT 'static',
+      current_token VARCHAR(10) NULL DEFAULT NULL,
+      violation_action ENUM('abaikan', 'peringatan', 'kunci') NOT NULL DEFAULT 'abaikan',
+      require_geschool TINYINT(1) NOT NULL DEFAULT 0,
+      geschool_exit_password VARCHAR(255) NULL DEFAULT NULL,
+      FOREIGN KEY (exam_id) REFERENCES rhs_exams(id) ON DELETE CASCADE
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
+  },
+  {
+    name: 'rhs_exam_questions',
+    sql: `CREATE TABLE IF NOT EXISTS rhs_exam_questions (
+      id INT AUTO_INCREMENT PRIMARY KEY,
+      exam_id INT NOT NULL,
+      question_text TEXT NOT NULL,
+      options JSON,
+      matrix_items JSON,
+      correct_option VARCHAR(255) NOT NULL,
+      created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+      updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+      sort_order INT DEFAULT 0,
+      question_type ENUM('multiple_choice','multiple_choice_complex','true_false','true_false_matrix','essay','matching') NOT NULL DEFAULT 'multiple_choice',
+      points FLOAT NOT NULL DEFAULT 1.0,
+      scoring_strategy VARCHAR(50) NOT NULL DEFAULT 'standard',
+      scoring_metadata JSON NULL,
+      FOREIGN KEY (exam_id) REFERENCES rhs_exams(id) ON DELETE CASCADE
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
+  },
+  {
+    name: 'rhs_exam_attempts',
+    sql: `CREATE TABLE IF NOT EXISTS rhs_exam_attempts (
+      id INT PRIMARY KEY AUTO_INCREMENT,
+      user_id INT NOT NULL,
+      exam_id INT NOT NULL,
+      start_time DATETIME NOT NULL,
+      end_time DATETIME,
+      status ENUM('in_progress', 'completed') NOT NULL DEFAULT 'in_progress',
+      doubtful_questions JSON NULL,
+      last_question_index INT NOT NULL DEFAULT 0,
+      score FLOAT NULL,
+      time_extension INT NOT NULL DEFAULT 0,
+      is_violation_locked TINYINT(1) NOT NULL DEFAULT 0,
+      INDEX (user_id, exam_id),
+      FOREIGN KEY (user_id) REFERENCES rhs_users(id) ON DELETE CASCADE,
+      FOREIGN KEY (exam_id) REFERENCES rhs_exams(id) ON DELETE CASCADE
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
+  },
+  {
+    name: 'rhs_student_answer',
+    sql: `CREATE TABLE IF NOT EXISTS rhs_student_answer (
+      id INT AUTO_INCREMENT PRIMARY KEY,
+      user_id INT NOT NULL,
+      exam_id INT NOT NULL,
+      attempt_id INT NOT NULL,
+      question_id INT NOT NULL,
+      selected_option TEXT NOT NULL,
+      is_correct BOOLEAN NOT NULL,
+      score_earned FLOAT NOT NULL DEFAULT 0,
+      submitted_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+      manual_score FLOAT NULL DEFAULT NULL,
+      graded_by INT NULL DEFAULT NULL,
+      graded_at DATETIME NULL DEFAULT NULL,
+      grading_note TEXT NULL DEFAULT NULL,
+      FOREIGN KEY (user_id) REFERENCES rhs_users(id) ON DELETE CASCADE,
+      FOREIGN KEY (exam_id) REFERENCES rhs_exams(id) ON DELETE CASCADE,
+      FOREIGN KEY (question_id) REFERENCES rhs_exam_questions(id) ON DELETE CASCADE,
+      FOREIGN KEY (attempt_id) REFERENCES rhs_exam_attempts(id) ON DELETE CASCADE,
+      UNIQUE KEY unique_attempt_question (attempt_id, question_id)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
+  },
+  {
+    name: 'rhs_temporary_answer',
+    sql: `CREATE TABLE IF NOT EXISTS rhs_temporary_answer (
+      id INT AUTO_INCREMENT PRIMARY KEY,
+      user_id INT NOT NULL,
+      exam_id INT NOT NULL,
+      question_id INT NOT NULL,
+      selected_option TEXT,
+      created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+      updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+      FOREIGN KEY (user_id) REFERENCES rhs_users(id) ON DELETE CASCADE,
+      FOREIGN KEY (exam_id) REFERENCES rhs_exams(id) ON DELETE CASCADE,
+      FOREIGN KEY (question_id) REFERENCES rhs_exam_questions(id) ON DELETE CASCADE,
+      UNIQUE KEY unique_answer (user_id, exam_id, question_id)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
+  },
+  {
+    name: 'rhs_temporary_answer_archive',
+    sql: `CREATE TABLE IF NOT EXISTS rhs_temporary_answer_archive (
+      id INT AUTO_INCREMENT PRIMARY KEY,
+      attempt_id INT NOT NULL,
+      user_id INT NOT NULL,
+      exam_id INT NOT NULL,
+      question_id INT NOT NULL,
+      selected_option TEXT,
+      answer_source VARCHAR(32) NOT NULL DEFAULT 'submit',
+      username VARCHAR(255),
+      student_name VARCHAR(255),
+      exam_name VARCHAR(255),
+      class_name VARCHAR(255),
+      created_at DATETIME NULL DEFAULT NULL,
+      archived_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      UNIQUE KEY uniq_attempt_question (attempt_id, question_id),
+      INDEX idx_archived_at (archived_at),
+      INDEX idx_user (user_id),
+      INDEX idx_exam (exam_id)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
+  },
+  {
+    name: 'rhs_answer_restore_backup',
+    sql: `CREATE TABLE IF NOT EXISTS rhs_answer_restore_backup (
+      id INT AUTO_INCREMENT PRIMARY KEY,
+      attempt_id INT NOT NULL,
+      user_id INT NOT NULL,
+      exam_id INT NOT NULL,
+      question_id INT NOT NULL,
+      selected_option TEXT,
+      is_correct BOOLEAN NOT NULL DEFAULT 0,
+      score_earned FLOAT NOT NULL DEFAULT 0,
+      restored_by VARCHAR(255),
+      restore_mode VARCHAR(20),
+      is_undone TINYINT(1) NOT NULL DEFAULT 0,
+      created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+      INDEX idx_attempt (attempt_id),
+      INDEX idx_created (created_at)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
+  },
+  {
+    name: 'rhs_deleted_exams_archive',
+    sql: `CREATE TABLE IF NOT EXISTS rhs_deleted_exams_archive (
+      id INT AUTO_INCREMENT PRIMARY KEY,
+      original_exam_id INT NOT NULL,
+      exam_name VARCHAR(255) NOT NULL,
+      subject_name VARCHAR(255) NULL,
+      exam_data LONGTEXT NOT NULL,
+      settings_data LONGTEXT NULL,
+      classes_data LONGTEXT NULL,
+      questions_data LONGTEXT NOT NULL,
+      attempts_data LONGTEXT NOT NULL,
+      student_answers_data LONGTEXT NOT NULL,
+      question_count INT NOT NULL DEFAULT 0,
+      attempt_count INT NOT NULL DEFAULT 0,
+      deleted_by VARCHAR(255) NULL,
+      deleted_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      restored_exam_id INT NULL DEFAULT NULL,
+      restored_at DATETIME NULL DEFAULT NULL,
+      restored_by VARCHAR(255) NULL DEFAULT NULL,
+      INDEX idx_original_exam (original_exam_id),
+      INDEX idx_deleted_at (deleted_at)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
+  },
+  {
+    name: 'rhs_launch_tokens',
+    sql: `CREATE TABLE IF NOT EXISTS rhs_launch_tokens (
+      token VARCHAR(255) PRIMARY KEY,
+      user_id INT NOT NULL,
+      expires_at DATETIME NOT NULL,
+      created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+      FOREIGN KEY (user_id) REFERENCES rhs_users(id) ON DELETE CASCADE
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
+  },
+  {
+    name: 'rhs_activity_logs',
+    sql: `CREATE TABLE IF NOT EXISTS rhs_activity_logs (
+      id INT AUTO_INCREMENT PRIMARY KEY,
+      user_id INT,
+      username VARCHAR(255),
+      ip_address VARCHAR(45),
+      action VARCHAR(100) NOT NULL,
+      level ENUM('info', 'warn', 'error') NOT NULL DEFAULT 'info',
+      details TEXT,
+      request_id VARCHAR(64),
+      method VARCHAR(10),
+      path VARCHAR(255),
+      status_code SMALLINT,
+      user_agent VARCHAR(512),
+      error_name VARCHAR(255),
+      stack_trace MEDIUMTEXT,
+      duration_ms INT,
+      created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+      INDEX idx_created_at (created_at),
+      INDEX idx_level (level),
+      INDEX idx_user_id (user_id),
+      INDEX idx_action (action),
+      INDEX idx_request_id (request_id)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
+  },
+  {
+    name: 'rhs_license',
+    sql: `CREATE TABLE IF NOT EXISTS rhs_license (
+      id INT PRIMARY KEY DEFAULT 1,
+      status VARCHAR(50) DEFAULT 'inactive',
+      pj VARCHAR(255),
+      pj_email VARCHAR(255),
+      instansi VARCHAR(255),
+      kuota INT DEFAULT 0,
+      paket VARCHAR(50),
+      expiry VARCHAR(50),
+      signature TEXT,
+      last_check TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+      server_status VARCHAR(50) DEFAULT 'offline',
+      hwid VARCHAR(255) NULL,
+      license_last_seen_ts BIGINT NULL
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
+  },
+  {
+    name: 'rhs_subjects',
+    sql: `CREATE TABLE IF NOT EXISTS rhs_subjects (
+      id INT AUTO_INCREMENT PRIMARY KEY,
+      name VARCHAR(255) NOT NULL,
+      created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
+  },
+  {
+    name: 'rhs_teacher_subjects',
+    sql: `CREATE TABLE IF NOT EXISTS rhs_teacher_subjects (
+      teacher_id INT NOT NULL,
+      subject_id INT NOT NULL,
+      PRIMARY KEY (teacher_id, subject_id),
+      FOREIGN KEY (teacher_id) REFERENCES rhs_users(id) ON DELETE CASCADE,
+      FOREIGN KEY (subject_id) REFERENCES rhs_subjects(id) ON DELETE CASCADE
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
+  },
+  {
+    name: 'rhs_exam_categories',
+    sql: `CREATE TABLE IF NOT EXISTS rhs_exam_categories (
+      id INT AUTO_INCREMENT PRIMARY KEY,
+      name VARCHAR(255) NOT NULL,
+      created_by INT NOT NULL,
+      created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+      is_hidden BOOLEAN NOT NULL DEFAULT FALSE,
+      sort_order INT DEFAULT 0,
+      is_admin_hidden BOOLEAN DEFAULT FALSE,
+      is_archived TINYINT(1) NOT NULL DEFAULT 0,
+      FOREIGN KEY (created_by) REFERENCES rhs_users(id) ON DELETE CASCADE
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
+  },
+  {
+    name: 'rhs_exam_logs',
+    sql: `CREATE TABLE IF NOT EXISTS rhs_exam_logs (
+      id INT AUTO_INCREMENT PRIMARY KEY,
+      attempt_id INT NOT NULL,
+      action_type VARCHAR(50) NOT NULL,
+      description TEXT,
+      created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+      fallback_id VARCHAR(100) NULL,
+      FOREIGN KEY (attempt_id) REFERENCES rhs_exam_attempts(id) ON DELETE CASCADE
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
+  },
+  {
+    name: 'rhs_exam_classes',
+    sql: `CREATE TABLE IF NOT EXISTS rhs_exam_classes (
+      exam_id INT NOT NULL,
+      class_id INT NOT NULL,
+      PRIMARY KEY (exam_id, class_id),
+      FOREIGN KEY (exam_id) REFERENCES rhs_exams(id) ON DELETE CASCADE,
+      FOREIGN KEY (class_id) REFERENCES rhs_classes(id) ON DELETE CASCADE
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
+  },
+  {
+    name: 'rhs_question_bank_folders',
+    sql: `CREATE TABLE IF NOT EXISTS rhs_question_bank_folders (
+      id INT AUTO_INCREMENT PRIMARY KEY,
+      name VARCHAR(255) NOT NULL,
+      parent_id INT DEFAULT NULL,
+      created_by INT NULL,
+      sort_order INT DEFAULT 0,
+      created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+      is_public_to_teachers TINYINT(1) NOT NULL DEFAULT 0,
+      FOREIGN KEY (parent_id) REFERENCES rhs_question_bank_folders(id) ON DELETE CASCADE,
+      FOREIGN KEY (created_by) REFERENCES rhs_users(id) ON DELETE CASCADE
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
+  },
+  {
+    name: 'rhs_question_bank',
+    sql: `CREATE TABLE IF NOT EXISTS rhs_question_bank (
+      id INT AUTO_INCREMENT PRIMARY KEY,
+      folder_id INT NOT NULL,
+      question_text TEXT NOT NULL,
+      options JSON,
+      matrix_items JSON,
+      correct_option TEXT,
+      question_type VARCHAR(50) NOT NULL DEFAULT 'multiple_choice',
+      points DECIMAL(10,2) DEFAULT 1.0,
+      scoring_strategy VARCHAR(50) DEFAULT 'standard',
+      scoring_metadata JSON,
+      created_by INT NULL,
+      created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+      updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+      FOREIGN KEY (folder_id) REFERENCES rhs_question_bank_folders(id) ON DELETE CASCADE,
+      FOREIGN KEY (created_by) REFERENCES rhs_users(id) ON DELETE CASCADE
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
+  },
+  {
+    name: 'rhs_teacher_classes',
+    sql: `CREATE TABLE IF NOT EXISTS rhs_teacher_classes (
+      teacher_id INT NOT NULL,
+      class_id INT NOT NULL,
+      PRIMARY KEY (teacher_id, class_id),
+      FOREIGN KEY (teacher_id) REFERENCES rhs_users(id) ON DELETE CASCADE,
+      FOREIGN KEY (class_id) REFERENCES rhs_classes(id) ON DELETE CASCADE
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
+  },
+  {
+    name: 'rhs_web_settings',
+    sql: `CREATE TABLE IF NOT EXISTS rhs_web_settings (
+      setting_key VARCHAR(100) PRIMARY KEY,
+      setting_value TEXT,
+      updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
+  },
+  {
+    name: 'rhs_settings',
+    sql: `CREATE TABLE IF NOT EXISTS rhs_settings (
+      setting_key VARCHAR(255) PRIMARY KEY,
+      setting_value VARCHAR(255) NOT NULL,
+      updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
+  },
+  {
+    name: 'rhs_user_ui_prefs',
+    sql: `CREATE TABLE IF NOT EXISTS rhs_user_ui_prefs (
+      user_id INT NOT NULL,
+      pref_key VARCHAR(100) NOT NULL,
+      pref_value TEXT NULL,
+      updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+      PRIMARY KEY (user_id, pref_key),
+      INDEX idx_user_prefs (user_id)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
+  },
+  {
+    name: 'rhs_bank_folder_shares',
+    sql: `CREATE TABLE IF NOT EXISTS rhs_bank_folder_shares (
+      id INT AUTO_INCREMENT PRIMARY KEY,
+      folder_id INT NOT NULL,
+      shared_with_user_id INT NOT NULL,
+      can_edit TINYINT(1) NOT NULL DEFAULT 0,
+      created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+      UNIQUE KEY uniq_bank_folder_share (folder_id, shared_with_user_id),
+      INDEX idx_bank_share_user (shared_with_user_id),
+      FOREIGN KEY (folder_id) REFERENCES rhs_question_bank_folders(id) ON DELETE CASCADE,
+      FOREIGN KEY (shared_with_user_id) REFERENCES rhs_users(id) ON DELETE CASCADE
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
+  },
+  {
+    name: 'rhs_exam_minutes',
+    sql: `CREATE TABLE IF NOT EXISTS rhs_exam_minutes (
+      id INT AUTO_INCREMENT PRIMARY KEY,
+      exam_id INT NOT NULL,
+      class_name VARCHAR(255) NULL DEFAULT NULL,
+      room_name VARCHAR(255) NULL DEFAULT NULL,
+      proctor_name VARCHAR(255) NULL DEFAULT NULL,
+      exam_date VARCHAR(255) NULL DEFAULT NULL,
+      exam_time VARCHAR(255) NULL DEFAULT NULL,
+      subject_name VARCHAR(255) NULL DEFAULT NULL,
+      session_name VARCHAR(255) NULL DEFAULT NULL,
+      letter_number VARCHAR(255) NULL DEFAULT NULL,
+      expected_count INT NOT NULL DEFAULT 0,
+      present_count INT NOT NULL DEFAULT 0,
+      absent_count INT NOT NULL DEFAULT 0,
+      absent_details LONGTEXT NULL,
+      incident_notes TEXT NULL,
+      status ENUM('DRAFT', 'FINAL') NOT NULL DEFAULT 'DRAFT',
+      submitted_by INT NULL DEFAULT NULL,
+      finalized_at DATETIME NULL DEFAULT NULL,
+      version INT NOT NULL DEFAULT 1,
+      created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+      INDEX idx_minutes_exam (exam_id),
+      INDEX idx_minutes_class (exam_id, class_name),
+      INDEX idx_minutes_status (status),
+      FOREIGN KEY (exam_id) REFERENCES rhs_exams(id) ON DELETE CASCADE,
+      FOREIGN KEY (submitted_by) REFERENCES rhs_users(id) ON DELETE SET NULL
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
+  },
+  {
+    name: 'rhs_exam_minutes_operators',
+    sql: `CREATE TABLE IF NOT EXISTS rhs_exam_minutes_operators (
+      id INT AUTO_INCREMENT PRIMARY KEY,
+      exam_id INT NOT NULL,
+      user_id INT NOT NULL,
+      assigned_by INT NULL DEFAULT NULL,
+      created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      UNIQUE KEY uniq_minutes_operator (exam_id, user_id),
+      INDEX idx_minutes_operator_user (user_id),
+      FOREIGN KEY (exam_id) REFERENCES rhs_exams(id) ON DELETE CASCADE,
+      FOREIGN KEY (user_id) REFERENCES rhs_users(id) ON DELETE CASCADE,
+      FOREIGN KEY (assigned_by) REFERENCES rhs_users(id) ON DELETE SET NULL
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
+  },
+  {
+    name: 'rhs_exam_rooms',
+    sql: `CREATE TABLE IF NOT EXISTS rhs_exam_rooms (
+      id INT AUTO_INCREMENT PRIMARY KEY,
+      name VARCHAR(255) NOT NULL,
+      location VARCHAR(255) NULL DEFAULT NULL,
+      wave_name VARCHAR(255) NULL DEFAULT NULL,
+      capacity INT NOT NULL DEFAULT 30,
+      notes TEXT NULL,
+      created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+      INDEX idx_exam_rooms_wave (wave_name)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
+  },
+  {
+    name: 'rhs_exam_room_members',
+    sql: `CREATE TABLE IF NOT EXISTS rhs_exam_room_members (
+      id INT AUTO_INCREMENT PRIMARY KEY,
+      room_id INT NOT NULL,
+      user_id INT NOT NULL,
+      participant_number VARCHAR(100) NULL DEFAULT NULL,
+      created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      UNIQUE KEY uniq_room_member_user (user_id),
+      UNIQUE KEY uniq_room_member_number (room_id, participant_number),
+      INDEX idx_room_member_room (room_id),
+      FOREIGN KEY (room_id) REFERENCES rhs_exam_rooms(id) ON DELETE CASCADE,
+      FOREIGN KEY (user_id) REFERENCES rhs_users(id) ON DELETE CASCADE
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
+  },
+];
+
+const SCHEMA_COLUMNS = [
+  ['rhs_users', 'session_id', 'VARCHAR(255) NULL'],
+  ['rhs_users', 'last_activity', 'DATETIME NULL'],
+  ['rhs_users', 'is_locked', 'BOOLEAN NOT NULL DEFAULT FALSE'],
+  ['rhs_users', 'name', 'VARCHAR(255) NULL'],
+  ['rhs_users', 'refresh_requested_at', 'TIMESTAMP NULL DEFAULT NULL'],
+  ['rhs_users', 'is_online_realtime', 'BOOLEAN DEFAULT 0'],
+  ['rhs_users', 'last_login', 'DATETIME NULL DEFAULT NULL'],
+  ['rhs_users', 'failed_login_attempts', 'INT DEFAULT 0'],
+  ['rhs_users', 'locked_until', 'TIMESTAMP NULL DEFAULT NULL'],
+
+  ['rhs_exams', 'shuffle_questions', 'BOOLEAN NOT NULL DEFAULT FALSE'],
+  ['rhs_exams', 'shuffle_answers', 'BOOLEAN NOT NULL DEFAULT FALSE'],
+  ['rhs_exams', 'timer_mode', "ENUM('sync','async') NOT NULL DEFAULT 'sync'"],
+  ['rhs_exams', 'duration_minutes', 'INT DEFAULT 60'],
+  ['rhs_exams', 'min_time_minutes', 'INT DEFAULT 0'],
+  ['rhs_exams', 'max_attempts', 'INT DEFAULT 1'],
+  ['rhs_exams', 'is_hidden', 'BOOLEAN NOT NULL DEFAULT FALSE'],
+  ['rhs_exams', 'scoring_mode', "ENUM('percentage','raw') NOT NULL DEFAULT 'raw'"],
+  ['rhs_exams', 'total_target_score', 'FLOAT DEFAULT 100'],
+  ['rhs_exams', 'auto_distribute', 'TINYINT(1) DEFAULT 1'],
+  ['rhs_exams', 'category_id', 'INT DEFAULT NULL'],
+  ['rhs_exams', 'subject_id', 'INT DEFAULT NULL'],
+  ['rhs_exams', 'is_archived', 'TINYINT(1) NOT NULL DEFAULT 0'],
+  ['rhs_exams', 'archived_at', 'DATETIME NULL DEFAULT NULL'],
+  ['rhs_exams', 'allow_calculator', 'TINYINT(1) NOT NULL DEFAULT 0'],
+  ['rhs_exams', 'allow_scratchpad', 'TINYINT(1) NOT NULL DEFAULT 0'],
+
+  ['rhs_exam_settings', 'require_safe_browser', 'BOOLEAN DEFAULT FALSE'],
+  ['rhs_exam_settings', 'require_seb', 'BOOLEAN DEFAULT FALSE'],
+  ['rhs_exam_settings', 'seb_config_key', 'VARCHAR(255) NULL'],
+  ['rhs_exam_settings', 'show_instructions', 'BOOLEAN DEFAULT FALSE'],
+  ['rhs_exam_settings', 'instruction_type', "ENUM('template','custom') DEFAULT 'template'"],
+  ['rhs_exam_settings', 'custom_instructions', 'TEXT NULL'],
+  ['rhs_exam_settings', 'show_result', 'BOOLEAN DEFAULT FALSE'],
+  ['rhs_exam_settings', 'show_analysis', 'BOOLEAN DEFAULT FALSE'],
+  ['rhs_exam_settings', 'require_all_answered', 'TINYINT(1) NOT NULL DEFAULT 0'],
+  ['rhs_exam_settings', 'require_token', 'TINYINT(1) NOT NULL DEFAULT 0'],
+  ['rhs_exam_settings', 'token_type', "ENUM('static','auto') NOT NULL DEFAULT 'static'"],
+  ['rhs_exam_settings', 'current_token', 'VARCHAR(10) NULL DEFAULT NULL'],
+  ['rhs_exam_settings', 'violation_action', "ENUM('abaikan','peringatan','kunci') NOT NULL DEFAULT 'abaikan'"],
+  ['rhs_exam_settings', 'require_geschool', 'TINYINT(1) NOT NULL DEFAULT 0'],
+  ['rhs_exam_settings', 'geschool_exit_password', 'VARCHAR(255) NULL DEFAULT NULL'],
+
+  ['rhs_exam_attempts', 'doubtful_questions', 'JSON NULL'],
+  ['rhs_exam_attempts', 'last_question_index', 'INT NOT NULL DEFAULT 0'],
+  ['rhs_exam_attempts', 'end_time', 'DATETIME NULL'],
+  ['rhs_exam_attempts', 'score', 'FLOAT NULL'],
+  ['rhs_exam_attempts', 'time_extension', 'INT NOT NULL DEFAULT 0'],
+  ['rhs_exam_attempts', 'is_violation_locked', 'TINYINT(1) NOT NULL DEFAULT 0'],
+
+  ['rhs_exam_questions', 'sort_order', 'INT DEFAULT 0'],
+  ['rhs_exam_questions', 'question_type', "ENUM('multiple_choice','multiple_choice_complex','true_false','true_false_matrix','essay','matching') NOT NULL DEFAULT 'multiple_choice'"],
+  ['rhs_exam_questions', 'matrix_items', 'JSON NULL'],
+  ['rhs_exam_questions', 'points', 'FLOAT NOT NULL DEFAULT 1.0'],
+  ['rhs_exam_questions', 'scoring_strategy', "VARCHAR(50) NOT NULL DEFAULT 'standard'"],
+  ['rhs_exam_questions', 'scoring_metadata', 'JSON NULL'],
+
+  ['rhs_student_answer', 'attempt_id', 'INT NULL'],
+  ['rhs_student_answer', 'score_earned', 'FLOAT NOT NULL DEFAULT 0'],
+  ['rhs_student_answer', 'manual_score', 'FLOAT NULL DEFAULT NULL'],
+  ['rhs_student_answer', 'graded_by', 'INT NULL DEFAULT NULL'],
+  ['rhs_student_answer', 'graded_at', 'DATETIME NULL DEFAULT NULL'],
+  ['rhs_student_answer', 'grading_note', 'TEXT NULL DEFAULT NULL'],
+
+  ['rhs_exam_categories', 'is_hidden', 'BOOLEAN NOT NULL DEFAULT FALSE'],
+  ['rhs_exam_categories', 'sort_order', 'INT DEFAULT 0'],
+  ['rhs_exam_categories', 'is_admin_hidden', 'BOOLEAN DEFAULT FALSE'],
+  ['rhs_exam_categories', 'is_archived', 'TINYINT(1) NOT NULL DEFAULT 0'],
+
+  ['rhs_question_bank_folders', 'is_public_to_teachers', 'TINYINT(1) NOT NULL DEFAULT 0'],
+  ['rhs_question_bank_folders', 'sort_order', 'INT DEFAULT 0'],
+  ['rhs_question_bank', 'matrix_items', 'JSON NULL'],
+  ['rhs_license', 'hwid', 'VARCHAR(255) NULL'],
+  ['rhs_license', 'license_last_seen_ts', 'BIGINT NULL'],
+  ['rhs_exam_logs', 'fallback_id', 'VARCHAR(100) NULL'],
+
+  ['rhs_exam_minutes', 'exam_date', 'VARCHAR(255) NULL DEFAULT NULL'],
+  ['rhs_exam_minutes', 'exam_time', 'VARCHAR(255) NULL DEFAULT NULL'],
+  ['rhs_exam_minutes', 'subject_name', 'VARCHAR(255) NULL DEFAULT NULL'],
+  ['rhs_exam_minutes', 'session_name', 'VARCHAR(255) NULL DEFAULT NULL'],
+  ['rhs_exam_minutes', 'letter_number', 'VARCHAR(255) NULL DEFAULT NULL'],
+  ['rhs_exam_minutes', 'version', 'INT NOT NULL DEFAULT 1'],
+];
+
+let ensureDatabaseReadyPromise = globalThis.__rhsDbReadyPromise || null;
+
+async function getSchemaPlan() {
+  const [tableRows, columnRows] = await Promise.all([
+    queryRaw({
+      query: `SELECT TABLE_NAME FROM INFORMATION_SCHEMA.TABLES WHERE TABLE_SCHEMA = DATABASE()`,
+    }),
+    queryRaw({
+      query: `SELECT TABLE_NAME, COLUMN_NAME FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA = DATABASE()`,
+    }),
+  ]);
+
+  const existingTables = new Set(tableRows.map((row) => row.TABLE_NAME));
+  const existingColumns = new Set(columnRows.map((row) => `${row.TABLE_NAME}.${row.COLUMN_NAME}`));
+
+  return {
+    existingTableCount: existingTables.size,
+    missingTables: SCHEMA_TABLES.filter((table) => !existingTables.has(table.name)),
+    missingColumns: SCHEMA_COLUMNS.filter(([table, column]) => !existingColumns.has(`${table}.${column}`)),
+  };
+}
+
+async function runSafeSchemaSync(plan) {
+  for (const table of plan.missingTables) {
+    try {
+      await queryRaw({ query: table.sql });
+      console.log(`[ensureDatabaseReady] Tabel dibuat: ${table.name}`);
+    } catch (error) {
+      console.warn(`[ensureDatabaseReady] Gagal membuat tabel ${table.name}: ${error.message}`);
+    }
+  }
+
+  for (const [table, column, definition] of plan.missingColumns) {
+    const added = await addColumnIfMissing(queryRaw, table, column, definition);
+    if (added) {
+      console.log(`[ensureDatabaseReady] Kolom ditambahkan: ${table}.${column}`);
+    }
+  }
+}
+
+function migrationBackupDir() {
+  return path.join(process.cwd(), 'backups', 'migrations');
+}
+
+function rotateMigrationBackups(dirName) {
+  try {
+    const files = fs.readdirSync(dirName)
+      .filter((name) => name.startsWith('pre-migrate-') && name.endsWith('.sql.gz'))
+      .map((name) => {
+        const full = path.join(dirName, name);
+        return { full, mtime: fs.statSync(full).mtimeMs };
+      })
+      .sort((a, b) => b.mtime - a.mtime);
+
+    for (const file of files.slice(10)) {
+      try {
+        fs.unlinkSync(file.full);
+      } catch (error) {
+        console.warn(`[backup] Gagal menghapus backup lama ${file.full}: ${error.message}`);
+      }
+    }
+  } catch (error) {
+    console.warn(`[backup] Rotasi backup gagal: ${error.message}`);
+  }
+}
+
+function buildMysqldumpArgs() {
+  return [
+    '--host', String(dbConfig.host || '127.0.0.1'),
+    '--port', String(dbConfig.port || 3306),
+    '--user', String(dbConfig.user || ''),
+    '--single-transaction',
+    '--quick',
+    '--skip-lock-tables',
+    '--routines',
+    '--events',
+    '--default-character-set=utf8mb4',
+    String(dbConfig.database || ''),
+  ];
+}
+
+async function createMysqldumpBackup(targetPath) {
+  return new Promise((resolve, reject) => {
+    const out = fs.createWriteStream(targetPath);
+    const gzip = zlib.createGzip();
+    const child = spawn('mysqldump', buildMysqldumpArgs(), {
+      env: { ...process.env, MYSQL_PWD: String(dbConfig.password || '') },
+    });
+
+    let stderr = '';
+    let exitCode = null;
+    let fileFinished = false;
+    let settled = false;
+
+    const fail = (error) => {
+      if (settled) return;
+      settled = true;
+      try { out.destroy(); } catch { /* abaikan */ }
+      reject(error);
+    };
+    const maybeResolve = () => {
+      if (settled) return;
+      if (exitCode === 0 && fileFinished) {
+        settled = true;
+        resolve();
+      }
+    };
+
+    child.stderr.on('data', (chunk) => {
+      stderr += chunk.toString();
+    });
+    child.on('error', (error) => fail(error));
+    child.on('close', (code) => {
+      exitCode = code;
+      if (code !== 0) {
+        fail(new Error(stderr.trim() || `mysqldump keluar dengan kode ${code}`));
+        return;
+      }
+      maybeResolve();
+    });
+    out.on('error', (error) => fail(error));
+    out.on('finish', () => {
+      fileFinished = true;
+      maybeResolve();
+    });
+    child.stdout.pipe(gzip).pipe(out);
+  });
+}
+
+async function writeChunk(stream, chunk) {
+  if (!stream.write(chunk)) {
+    await new Promise((resolve) => stream.once('drain', resolve));
+  }
+}
+
+async function createNodeBackup(targetPath) {
+  const tables = await queryRaw({ query: 'SHOW TABLES' });
+  const tableNames = tables
+    .map((row) => Object.values(row)[0])
+    .filter((name) => typeof name === 'string' && name.startsWith('rhs_'));
+
+  const out = fs.createWriteStream(targetPath);
+  const gzip = zlib.createGzip();
+  gzip.pipe(out);
+
+  try {
+    await writeChunk(gzip, `-- Rushless Exam pure-Node backup\n-- Generated: ${new Date().toISOString()}\nSET NAMES utf8mb4;\nSET FOREIGN_KEY_CHECKS=0;\n\n`);
+    const batchSize = 500;
+
+    for (const tableName of tableNames) {
+      const escapedTable = mysqlBase.escapeId(tableName);
+      const createRows = await queryRaw({ query: `SHOW CREATE TABLE ${escapedTable}` });
+      const createSql = createRows[0]?.['Create Table'];
+      if (!createSql) continue;
+
+      await writeChunk(gzip, `DROP TABLE IF EXISTS ${escapedTable};\n${createSql};\n\n`);
+
+      const columnsRows = await queryRaw({ query: `SHOW COLUMNS FROM ${escapedTable}` });
+      const columns = columnsRows.map((row) => row.Field);
+      const escapedColumns = columns.map((column) => mysqlBase.escapeId(column)).join(', ');
+
+      let offset = 0;
+      while (true) {
+        const rows = await queryRaw({
+          query: `SELECT * FROM ${escapedTable} LIMIT ? OFFSET ?`,
+          values: [batchSize, offset],
+        });
+        if (!Array.isArray(rows) || rows.length === 0) break;
+
+        const values = rows.map((row) => `(${columns.map((column) => mysqlBase.escape(row[column])).join(', ')})`).join(',\n');
+        await writeChunk(gzip, `INSERT INTO ${escapedTable} (${escapedColumns}) VALUES\n${values};\n\n`);
+        if (rows.length < batchSize) break;
+        offset += batchSize;
+      }
+    }
+
+    await writeChunk(gzip, 'SET FOREIGN_KEY_CHECKS=1;\n');
+    await new Promise((resolve, reject) => {
+      gzip.end();
+      out.on('finish', resolve);
+      out.on('error', reject);
+      gzip.on('error', reject);
+    });
+  } catch (error) {
+    gzip.destroy();
+    out.destroy();
+    try {
+      if (fs.existsSync(targetPath)) fs.unlinkSync(targetPath);
+    } catch { /* abaikan */ }
+    throw error;
+  }
+}
+
+export async function createPreMigrationBackup() {
+  const dirName = migrationBackupDir();
+  fs.mkdirSync(dirName, { recursive: true });
+  const timestamp = new Date().toISOString().replace(/[:.]/g, '-');
+  const targetPath = path.join(dirName, `pre-migrate-${timestamp}.sql.gz`);
+
+  try {
+    try {
+      await createMysqldumpBackup(targetPath);
+      if (!fs.existsSync(targetPath) || fs.statSync(targetPath).size === 0) {
+        throw new Error('mysqldump menghasilkan file kosong');
+      }
+      console.log(`[backup] Backup migrasi dibuat via mysqldump: ${targetPath}`);
+    } catch (dumpError) {
+      try {
+        if (fs.existsSync(targetPath)) fs.unlinkSync(targetPath);
+      } catch { /* abaikan */ }
+      console.warn(`[backup] mysqldump tidak tersedia/gagal (${dumpError.message}). Memakai fallback pure Node.`);
+      await createNodeBackup(targetPath);
+      console.log(`[backup] Backup migrasi dibuat via pure Node: ${targetPath}`);
+    }
+
+    rotateMigrationBackups(dirName);
+    return targetPath;
+  } catch (error) {
+    console.error(`[backup] GAGAL membuat backup pra-migrasi: ${error.message}`);
+    console.error('[backup] ALTER TABLE dibatalkan demi keamanan data existing.');
+    throw new Error(`Backup pra-migrasi gagal: ${error.message}`);
+  }
+}
+
+async function ensureDatabaseExists() {
+  try {
+    await queryRaw({ query: 'SELECT 1' });
+    return;
+  } catch (error) {
+    const databaseMissing = error?.code === 'ER_BAD_DB_ERROR' || error?.errno === 1049;
+    if (!databaseMissing) throw error;
+  }
+
+  // Database belum ada. Lock di level server (tanpa memilih database) supaya
+  // beberapa instance tidak membuat database secara bersamaan.
+  const serverConnection = await mysql.createConnection({
+    host: dbConfig.host,
+    port: dbConfig.port,
+    user: dbConfig.user,
+    password: dbConfig.password,
+    connectTimeout: dbConfig.connectTimeout,
+    charset: 'utf8mb4',
+  });
+  let lockAcquired = false;
+  try {
+    const [lockRows] = await serverConnection.query("SELECT GET_LOCK('rhs_auto_schema_lock', 15) AS locked");
+    lockAcquired = Number(lockRows?.[0]?.locked) === 1;
+    if (!lockAcquired) {
+      throw new Error('Tidak dapat memperoleh advisory lock saat membuat database.');
+    }
+    await serverConnection.query(`CREATE DATABASE IF NOT EXISTS ${mysqlBase.escapeId(String(dbConfig.database || ''))}`);
+  } finally {
+    if (lockAcquired) {
+      try {
+        await serverConnection.query("SELECT RELEASE_LOCK('rhs_auto_schema_lock')");
+      } catch { /* abaikan */ }
+    }
+    try {
+      await serverConnection.end();
+    } catch { /* abaikan */ }
+  }
+}
+
+async function runEnsureDatabaseReady() {
+  let lockConnection;
+  let lockAcquired = false;
+
+  try {
+    await ensureDatabaseExists();
+    lockConnection = await pool.getConnection();
+    const [lockRows] = await lockConnection.query("SELECT GET_LOCK('rhs_auto_schema_lock', 15) AS locked");
+    lockAcquired = Number(lockRows?.[0]?.locked) === 1;
+    if (!lockAcquired) {
+      throw new Error('Tidak dapat memperoleh MySQL advisory lock untuk auto-migrasi.');
+    }
+
+    let plan;
+    let freshInstall = false;
+
+    try {
+      plan = await getSchemaPlan();
+    } catch (error) {
+      const databaseMissing = error?.code === 'ER_BAD_DB_ERROR' || error?.errno === 1049;
+      if (!databaseMissing) throw error;
+      await setupDatabase();
+      freshInstall = true;
+      plan = await getSchemaPlan();
+    }
+
+    if (plan.existingTableCount === 0) {
+      await setupDatabase();
+      freshInstall = true;
+      plan = await getSchemaPlan();
+    }
+
+    const needsMigration = plan.missingTables.length > 0 || plan.missingColumns.length > 0;
+    if (!needsMigration) {
+      return { success: true, freshInstall, migrated: false };
+    }
+
+    // Database existing yang akan diubah wajib memiliki backup valid.
+    if (!freshInstall && plan.existingTableCount > 0) {
+      await createPreMigrationBackup();
+    }
+
+    await runSafeSchemaSync(plan);
+    console.log(`[ensureDatabaseReady] Migrasi selesai: ${plan.missingTables.length} tabel, ${plan.missingColumns.length} kolom.`);
+    return { success: true, freshInstall, migrated: true };
+  } finally {
+    if (lockConnection) {
+      if (lockAcquired) {
+        try {
+          await lockConnection.query("SELECT RELEASE_LOCK('rhs_auto_schema_lock')");
+        } catch { /* abaikan */ }
+      }
+      lockConnection.release();
+    }
+  }
+}
+
+export async function ensureDatabaseReady() {
+  if (globalThis.__rhsDbReadyPromise) {
+    return globalThis.__rhsDbReadyPromise;
+  }
+
+  const promise = runEnsureDatabaseReady();
+  globalThis.__rhsDbReadyPromise = promise;
+  ensureDatabaseReadyPromise = promise;
+
+  promise.catch((error) => {
+    if (globalThis.__rhsDbReadyPromise === promise) {
+      globalThis.__rhsDbReadyPromise = null;
+      ensureDatabaseReadyPromise = null;
+    }
+    console.warn(`[ensureDatabaseReady] Gagal: ${error?.message || error}`);
+  });
+
+  return promise;
+}
+
+export function getDatabaseReadyPromise() {
+  return ensureDatabaseReadyPromise;
+}
+
 /**
  * Memastikan kolom/tabel untuk fitur Arsip & preferensi UI sudah ada.
  * Dipanggil otomatis agar tidak harus menjalankan /api/setup manual.
@@ -255,10 +1194,10 @@ export async function ensureArchiveSchema() {
   if (!archiveSchemaPromise) {
     archiveSchemaPromise = (async () => {
       try {
-        await query({ query: `ALTER TABLE rhs_exams ADD COLUMN IF NOT EXISTS is_archived TINYINT(1) NOT NULL DEFAULT 0` });
-        await query({ query: `ALTER TABLE rhs_exams ADD COLUMN IF NOT EXISTS archived_at DATETIME NULL DEFAULT NULL` });
-        await query({ query: `ALTER TABLE rhs_exam_categories ADD COLUMN IF NOT EXISTS is_archived TINYINT(1) NOT NULL DEFAULT 0` });
-        await query({
+        await queryRaw({ query: `ALTER TABLE rhs_exams ADD COLUMN IF NOT EXISTS is_archived TINYINT(1) NOT NULL DEFAULT 0` });
+        await queryRaw({ query: `ALTER TABLE rhs_exams ADD COLUMN IF NOT EXISTS archived_at DATETIME NULL DEFAULT NULL` });
+        await queryRaw({ query: `ALTER TABLE rhs_exam_categories ADD COLUMN IF NOT EXISTS is_archived TINYINT(1) NOT NULL DEFAULT 0` });
+        await queryRaw({
           query: `CREATE TABLE IF NOT EXISTS rhs_user_ui_prefs (
             user_id INT NOT NULL,
             pref_key VARCHAR(100) NOT NULL,
@@ -292,11 +1231,11 @@ export async function ensureBankSchema() {
   if (!bankSchemaPromise) {
     bankSchemaPromise = (async () => {
       try {
-        const folderPublicColumn = await query({
+        const folderPublicColumn = await queryRaw({
           query: "SHOW COLUMNS FROM rhs_question_bank_folders LIKE 'is_public_to_teachers'",
         });
         if (folderPublicColumn.length === 0) {
-          await query({
+          await queryRaw({
             query: `ALTER TABLE rhs_question_bank_folders
                     ADD COLUMN is_public_to_teachers TINYINT(1) NOT NULL DEFAULT 0`,
           });
@@ -306,11 +1245,11 @@ export async function ensureBankSchema() {
         // yang masih dipakai foreign key. Kalau gagal, fitur share tetap jalan;
         // data lama yang sudah NULL tetap terbaca.
         try {
-          const folderCreatorColumn = await query({
+          const folderCreatorColumn = await queryRaw({
             query: "SHOW COLUMNS FROM rhs_question_bank_folders LIKE 'created_by'",
           });
           if (folderCreatorColumn.length > 0 && folderCreatorColumn[0].Null === 'NO') {
-            await query({
+            await queryRaw({
               query: 'ALTER TABLE rhs_question_bank_folders MODIFY COLUMN created_by INT NULL',
             });
           }
@@ -319,11 +1258,11 @@ export async function ensureBankSchema() {
         }
 
         try {
-          const bankCreatorColumn = await query({
+          const bankCreatorColumn = await queryRaw({
             query: "SHOW COLUMNS FROM rhs_question_bank LIKE 'created_by'",
           });
           if (bankCreatorColumn.length > 0 && bankCreatorColumn[0].Null === 'NO') {
-            await query({
+            await queryRaw({
               query: 'ALTER TABLE rhs_question_bank MODIFY COLUMN created_by INT NULL',
             });
           }
@@ -331,7 +1270,7 @@ export async function ensureBankSchema() {
           console.warn('[ensureBankSchema] created_by soal tetap NOT NULL:', error.message);
         }
 
-        await query({
+        await queryRaw({
           query: `CREATE TABLE IF NOT EXISTS rhs_bank_folder_shares (
             id INT AUTO_INCREMENT PRIMARY KEY,
             folder_id INT NOT NULL,
@@ -353,6 +1292,80 @@ export async function ensureBankSchema() {
     })();
   }
   return bankSchemaPromise;
+}
+
+/**
+ * Tabel Administrasi Ujian: Berita Acara dan penunjukan operator.
+ * Idempoten, dipanggil lazy oleh route /api/administrasi/* supaya instalasi
+ * lama tetap bisa memakai fitur ini tanpa menjalankan setup manual.
+ */
+let administrasiSchemaPromise = null;
+
+export async function ensureAdministrasiSchema() {
+  if (!administrasiSchemaPromise) {
+    administrasiSchemaPromise = (async () => {
+      try {
+        await queryRaw({
+          query: `CREATE TABLE IF NOT EXISTS rhs_exam_minutes (
+            id INT AUTO_INCREMENT PRIMARY KEY,
+            exam_id INT NOT NULL,
+            class_name VARCHAR(255) NULL DEFAULT NULL,
+            room_name VARCHAR(255) NULL DEFAULT NULL,
+            proctor_name VARCHAR(255) NULL DEFAULT NULL,
+            exam_date VARCHAR(255) NULL DEFAULT NULL,
+            exam_time VARCHAR(255) NULL DEFAULT NULL,
+            subject_name VARCHAR(255) NULL DEFAULT NULL,
+            session_name VARCHAR(255) NULL DEFAULT NULL,
+            letter_number VARCHAR(255) NULL DEFAULT NULL,
+            expected_count INT NOT NULL DEFAULT 0,
+            present_count INT NOT NULL DEFAULT 0,
+            absent_count INT NOT NULL DEFAULT 0,
+            absent_details LONGTEXT NULL,
+            incident_notes TEXT NULL,
+            status ENUM('DRAFT', 'FINAL') NOT NULL DEFAULT 'DRAFT',
+            submitted_by INT NULL DEFAULT NULL,
+            finalized_at DATETIME NULL DEFAULT NULL,
+            version INT NOT NULL DEFAULT 1,
+            created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+            INDEX idx_minutes_exam (exam_id),
+            INDEX idx_minutes_class (exam_id, class_name),
+            INDEX idx_minutes_status (status),
+            FOREIGN KEY (exam_id) REFERENCES rhs_exams(id) ON DELETE CASCADE,
+            FOREIGN KEY (submitted_by) REFERENCES rhs_users(id) ON DELETE SET NULL
+          ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
+        });
+
+        await addColumnIfMissing(query, 'rhs_exam_minutes', 'exam_date', 'VARCHAR(255) NULL DEFAULT NULL');
+        await addColumnIfMissing(query, 'rhs_exam_minutes', 'exam_time', 'VARCHAR(255) NULL DEFAULT NULL');
+        await addColumnIfMissing(query, 'rhs_exam_minutes', 'subject_name', 'VARCHAR(255) NULL DEFAULT NULL');
+        await addColumnIfMissing(query, 'rhs_exam_minutes', 'session_name', 'VARCHAR(255) NULL DEFAULT NULL');
+        await addColumnIfMissing(query, 'rhs_exam_minutes', 'letter_number', 'VARCHAR(255) NULL DEFAULT NULL');
+        await addColumnIfMissing(query, 'rhs_exam_minutes', 'version', 'INT NOT NULL DEFAULT 1');
+
+        await queryRaw({
+          query: `CREATE TABLE IF NOT EXISTS rhs_exam_minutes_operators (
+            id INT AUTO_INCREMENT PRIMARY KEY,
+            exam_id INT NOT NULL,
+            user_id INT NOT NULL,
+            assigned_by INT NULL DEFAULT NULL,
+            created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            UNIQUE KEY uniq_minutes_operator (exam_id, user_id),
+            INDEX idx_minutes_operator_user (user_id),
+            FOREIGN KEY (exam_id) REFERENCES rhs_exams(id) ON DELETE CASCADE,
+            FOREIGN KEY (user_id) REFERENCES rhs_users(id) ON DELETE CASCADE,
+            FOREIGN KEY (assigned_by) REFERENCES rhs_users(id) ON DELETE SET NULL
+          ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
+        });
+
+        return true;
+      } catch (error) {
+        console.error('[ensureAdministrasiSchema] Gagal menyiapkan skema administrasi ujian:', error.message);
+        return false;
+      }
+    })();
+  }
+  return administrasiSchemaPromise;
 }
 
 /**
@@ -423,7 +1436,7 @@ export async function ensureExamToolkitSchema() {
       try {
         await addColumnIfMissing(query, 'rhs_exams', 'allow_calculator', 'TINYINT(1) NOT NULL DEFAULT 0');
         await addColumnIfMissing(query, 'rhs_exams', 'allow_scratchpad', 'TINYINT(1) NOT NULL DEFAULT 0');
-        const verified = await query({
+        const verified = await queryRaw({
           query: `
             SELECT COLUMN_NAME
             FROM INFORMATION_SCHEMA.COLUMNS
@@ -451,16 +1464,16 @@ export async function ensureLicenseSchema() {
   if (!licenseSchemaPromise) {
     licenseSchemaPromise = (async () => {
       try {
-        const columns = await query({ query: 'SHOW COLUMNS FROM rhs_license' });
+        const columns = await queryRaw({ query: 'SHOW COLUMNS FROM rhs_license' });
         const names = new Set(columns.map((column) => column.Field));
 
         if (!names.has('hwid')) {
-          await query({
+          await queryRaw({
             query: 'ALTER TABLE rhs_license ADD COLUMN hwid VARCHAR(255) NULL',
           });
         }
         if (!names.has('license_last_seen_ts')) {
-          await query({
+          await queryRaw({
             query: 'ALTER TABLE rhs_license ADD COLUMN license_last_seen_ts BIGINT NULL',
           });
         }
@@ -477,6 +1490,7 @@ export async function ensureLicenseSchema() {
 
 // Function to execute a transaction with automatic deadlock retry
 export async function transaction(callback, retries = 3) {
+  await ensureDatabaseReady();
   for (let i = 0; i < retries; i++) {
     let connection;
     let started = false;
@@ -1084,6 +2098,57 @@ export async function setupDatabase() {
         ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
       );
       console.log("Table 'rhs_user_ui_prefs' ensured");
+    } catch (err) {
+      console.log("Note: " + err.message);
+    }
+
+    // Tabel Administrasi Ujian (Berita Acara + operator yang ditunjuk)
+    try {
+      await connection.query(`
+        CREATE TABLE IF NOT EXISTS rhs_exam_minutes (
+          id INT AUTO_INCREMENT PRIMARY KEY,
+          exam_id INT NOT NULL,
+          class_name VARCHAR(255) NULL DEFAULT NULL,
+          room_name VARCHAR(255) NULL DEFAULT NULL,
+          proctor_name VARCHAR(255) NULL DEFAULT NULL,
+          exam_date VARCHAR(255) NULL DEFAULT NULL,
+          exam_time VARCHAR(255) NULL DEFAULT NULL,
+          subject_name VARCHAR(255) NULL DEFAULT NULL,
+          session_name VARCHAR(255) NULL DEFAULT NULL,
+          letter_number VARCHAR(255) NULL DEFAULT NULL,
+          expected_count INT NOT NULL DEFAULT 0,
+          present_count INT NOT NULL DEFAULT 0,
+          absent_count INT NOT NULL DEFAULT 0,
+          absent_details LONGTEXT NULL,
+          incident_notes TEXT NULL,
+          status ENUM('DRAFT', 'FINAL') NOT NULL DEFAULT 'DRAFT',
+          submitted_by INT NULL DEFAULT NULL,
+          finalized_at DATETIME NULL DEFAULT NULL,
+          version INT NOT NULL DEFAULT 1,
+          created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+          updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+          INDEX idx_minutes_exam (exam_id),
+          INDEX idx_minutes_class (exam_id, class_name),
+          INDEX idx_minutes_status (status),
+          FOREIGN KEY (exam_id) REFERENCES rhs_exams(id) ON DELETE CASCADE,
+          FOREIGN KEY (submitted_by) REFERENCES rhs_users(id) ON DELETE SET NULL
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
+      `);
+      await connection.query(`
+        CREATE TABLE IF NOT EXISTS rhs_exam_minutes_operators (
+          id INT AUTO_INCREMENT PRIMARY KEY,
+          exam_id INT NOT NULL,
+          user_id INT NOT NULL,
+          assigned_by INT NULL DEFAULT NULL,
+          created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+          UNIQUE KEY uniq_minutes_operator (exam_id, user_id),
+          INDEX idx_minutes_operator_user (user_id),
+          FOREIGN KEY (exam_id) REFERENCES rhs_exams(id) ON DELETE CASCADE,
+          FOREIGN KEY (user_id) REFERENCES rhs_users(id) ON DELETE CASCADE,
+          FOREIGN KEY (assigned_by) REFERENCES rhs_users(id) ON DELETE SET NULL
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
+      `);
+      console.log("Tables 'rhs_exam_minutes' dan 'rhs_exam_minutes_operators' ensured");
     } catch (err) {
       console.log("Note: " + err.message);
     }

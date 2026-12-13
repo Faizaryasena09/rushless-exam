@@ -32,6 +32,21 @@ export const htmlToPlainText = (html) => {
         .trim();
 };
 
+/**
+ * Nama sekolah/instansi berasal dari pengaturan website yang mungkin berisi
+ * HTML (mis. hasil editor WYSIWYG). Untuk dokumen cetak, ubah tag baris
+ * menjadi spasi rapi, buang seluruh tag, dan decode entitas umum.
+ */
+export const sanitizeInstitutionName = (value) => {
+    if (value === null || value === undefined) return '';
+    return htmlToPlainText(
+        String(value)
+            .replace(/<br\s*\/?>/gi, ' ')
+            .replace(/<\/(p|div|li|h[1-6]|tr|td|th)>/gi, ' ')
+            .replace(/&nbsp;/gi, ' '),
+    );
+};
+
 export const htmlHasContent = (html) => {
     const raw = String(html ?? '');
     if (raw.trim() === '') return false;
