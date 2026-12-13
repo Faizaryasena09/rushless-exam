@@ -82,6 +82,14 @@ function createPool() {
         console.warn(`[DB] Gagal set time_zone sesi: ${err?.message}`);
       }
     });
+    // ALTER TABLE yang menunggu metadata lock bisa menggantung hampir tanpa
+    // batas (default MySQL ~1 tahun) saat ada transaksi lain masih terbuka.
+    // Batasi agar migrasi gagal cepat, bukan menahan advisory lock selamanya.
+    conn.query("SET SESSION lock_wait_timeout = 120", (err) => {
+      if (err) {
+        console.warn(`[DB] Gagal set lock_wait_timeout sesi: ${err?.message}`);
+      }
+    });
   });
 
   // Tanpa listener 'error', error koneksi dari pool akan jadi unhandled
@@ -857,6 +865,10 @@ const SCHEMA_LOCK_RETRY_DELAY_MS = toPositiveInt(process.env.DB_MIGRATION_LOCK_R
 // Batas waktu perintah mysqldump. Tanpa ini, mysqldump yang menggantung akan
 // menahan advisory lock selamanya dan memblokir semua worker lain.
 const BACKUP_COMMAND_TIMEOUT_MS = toPositiveInt(process.env.DB_BACKUP_TIMEOUT_MS, 5 * 60 * 1000);
+// Jalur darurat: lewati backup pra-migrasi (mis. DB sangat besar dan backup
+// butuh puluhan menit). Migrasi yang dijalankan aplikasi ini hanya additive
+// (CREATE TABLE IF NOT EXISTS / ADD COLUMN), jadi tidak menghapus data.
+const SKIP_MIGRATION_BACKUP = String(process.env.DB_SKIP_MIGRATION_BACKUP || '').trim() === '1';
 
 function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -900,6 +912,33 @@ async function releaseSchemaLock(connection) {
   try {
     await connection.query('SELECT RELEASE_LOCK(?)', [SCHEMA_LOCK_NAME]);
   } catch { /* abaikan */ }
+}
+
+// Untuk log diagnostik: siapa yang sedang memegang advisory lock dan apa yang
+// dikerjakannya. Tanpa ini, "lock dipakai worker lain" tidak memberi petunjuk
+// apakah pemegangnya sedang backup, ALTER, atau session zombie.
+async function describeSchemaLockHolder() {
+  try {
+    const lockRows = await queryRaw({
+      query: 'SELECT IS_USED_LOCK(?) AS holder_id',
+      values: [SCHEMA_LOCK_NAME],
+    });
+    const holderId = lockRows?.[0]?.holder_id;
+    if (!holderId) return null;
+
+    const processRows = await queryRaw({
+      query: `SELECT ID, USER, HOST, DB, COMMAND, TIME, STATE, LEFT(INFO, 160) AS INFO
+              FROM information_schema.PROCESSLIST WHERE ID = ?`,
+      values: [holderId],
+    });
+    const proc = processRows?.[0];
+    if (!proc) return `connection #${holderId}`;
+
+    const info = proc.INFO ? String(proc.INFO).replace(/\s+/g, ' ').trim() : proc.STATE || '';
+    return `connection #${proc.ID} (${proc.COMMAND}, ${proc.TIME}s)${info ? `: ${info}` : ''}`;
+  } catch {
+    return null;
+  }
 }
 
 async function getSchemaPlan() {
@@ -1096,6 +1135,7 @@ async function createNodeBackup(targetPath) {
     const batchSize = 500;
 
     for (const tableName of tableNames) {
+      console.log(`[backup] Menyalin tabel ${tableName} ...`);
       const escapedTable = mysqlBase.escapeId(tableName);
       const createRows = await queryRaw({ query: `SHOW CREATE TABLE ${escapedTable}` });
       const createSql = createRows[0]?.['Create Table'];
@@ -1143,27 +1183,29 @@ export async function createPreMigrationBackup() {
   const dirName = ensureWritableBackupDir();
   const timestamp = new Date().toISOString().replace(/[:.]/g, '-');
   const targetPath = path.join(dirName, `pre-migrate-${timestamp}.sql.gz`);
+  const startedAt = Date.now();
 
   try {
+    console.log(`[backup] Mulai backup pra-migrasi ke ${targetPath} ...`);
     try {
       await createMysqldumpBackup(targetPath);
       if (!fs.existsSync(targetPath) || fs.statSync(targetPath).size === 0) {
         throw new Error('mysqldump menghasilkan file kosong');
       }
-      console.log(`[backup] Backup migrasi dibuat via mysqldump: ${targetPath}`);
+      console.log(`[backup] Backup migrasi dibuat via mysqldump: ${targetPath} (${Math.round((Date.now() - startedAt) / 1000)}s)`);
     } catch (dumpError) {
       try {
         if (fs.existsSync(targetPath)) fs.unlinkSync(targetPath);
       } catch { /* abaikan */ }
       console.warn(`[backup] mysqldump tidak tersedia/gagal (${dumpError.message}). Memakai fallback pure Node.`);
       await createNodeBackup(targetPath);
-      console.log(`[backup] Backup migrasi dibuat via pure Node: ${targetPath}`);
+      console.log(`[backup] Backup migrasi dibuat via pure Node: ${targetPath} (${Math.round((Date.now() - startedAt) / 1000)}s)`);
     }
 
     rotateMigrationBackups(dirName);
     return targetPath;
   } catch (error) {
-    console.error(`[backup] GAGAL membuat backup pra-migrasi: ${error.message}`);
+    console.error(`[backup] GAGAL membuat backup pra-migrasi setelah ${Math.round((Date.now() - startedAt) / 1000)}s: ${error.message}`);
     console.error('[backup] ALTER TABLE dibatalkan demi keamanan data existing.');
     throw new Error(`Backup pra-migrasi gagal: ${error.message}`);
   }
@@ -1245,7 +1287,8 @@ async function runEnsureDatabaseReady() {
 
       if (attempt < SCHEMA_LOCK_RETRIES) {
         const waitMs = SCHEMA_LOCK_RETRY_DELAY_MS * (attempt + 1);
-        console.warn(`[ensureDatabaseReady] Lock ${SCHEMA_LOCK_NAME} sedang dipakai worker lain. Coba lagi dalam ${Math.round(waitMs / 1000)}s (${attempt + 1}/${SCHEMA_LOCK_RETRIES}).`);
+        const holder = await describeSchemaLockHolder();
+        console.warn(`[ensureDatabaseReady] Lock ${SCHEMA_LOCK_NAME} sedang dipakai worker lain${holder ? ` oleh ${holder}` : ''}. Coba lagi dalam ${Math.round(waitMs / 1000)}s (${attempt + 1}/${SCHEMA_LOCK_RETRIES}).`);
         await sleep(waitMs);
       }
     }
@@ -1264,7 +1307,11 @@ async function runEnsureDatabaseReady() {
 
     // Database existing yang akan diubah wajib memiliki backup valid.
     if (!freshInstall && plan.existingTableCount > 0) {
-      await createPreMigrationBackup();
+      if (SKIP_MIGRATION_BACKUP) {
+        console.warn('[ensureDatabaseReady] PERINGATAN: backup pra-migrasi dilewati karena DB_SKIP_MIGRATION_BACKUP=1.');
+      } else {
+        await createPreMigrationBackup();
+      }
     }
 
     await runSafeSchemaSync(plan);

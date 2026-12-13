@@ -7,6 +7,20 @@ import { Toaster } from 'sonner';
 import { useLanguage } from '../context/LanguageContext';
 import { UserProvider } from '../context/UserContext';
 
+// Client fetch dengan batas waktu. Tanpa ini, kalau API macet (DB/Redis tidak
+// merespons), layout berhenti di state `loading` selamanya dan pengguna hanya
+// melihat spinner.
+const CLIENT_FETCH_TIMEOUT_MS = 15000;
+async function fetchWithTimeout(url, options = {}, timeoutMs = CLIENT_FETCH_TIMEOUT_MS) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetch(url, { ...options, signal: controller.signal });
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 export default function DashboardLayout({ children }) {
   const pathname = usePathname();
   const { t } = useLanguage();
@@ -41,7 +55,7 @@ export default function DashboardLayout({ children }) {
     let handleUnload;
     const fetchUserSession = async () => {
       try {
-        const response = await fetch('/api/user-session');
+        const response = await fetchWithTimeout('/api/user-session');
         if (response.ok) {
           const data = await response.json();
           setUser(data.user);
@@ -65,7 +79,7 @@ export default function DashboardLayout({ children }) {
 
     const fetchLicenseStatus = async () => {
       try {
-        const res = await fetch('/api/license');
+        const res = await fetchWithTimeout('/api/license');
         if (res.ok) {
           const data = await res.json();
           applyLicenseStatus(data);

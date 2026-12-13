@@ -9,6 +9,10 @@ import { NextResponse } from 'next/server';
  * (plus satu query DB) per request pengguna.
  */
 const LICENSE_CACHE_TTL_MS = 10_000;
+// Batas waktu self-fetch internal. Tanpa ini, satu request yang menggantung
+// (mis. app belum siap / port salah) membuat SEMUA request dashboard ikut
+// menggantung dan browser hanya menampilkan spinner tanpa akhir.
+const LICENSE_FETCH_TIMEOUT_MS = 5000;
 const LICENSE_CACHE_KEY = '__rushlessLicenseCache';
 const INTERNAL_LICENSE_URL = (process.env.INTERNAL_APP_URL || 'http://127.0.0.1:3000').replace(/\/+$/, '');
 const INTERNAL_LICENSE_SECRET =
@@ -98,7 +102,9 @@ export async function proxy(req) {
                 headers: {
                     'x-internal-license-check': '1',
                     'x-internal-license-secret': INTERNAL_LICENSE_SECRET,
-                }
+                },
+                cache: 'no-store',
+                signal: AbortSignal.timeout(LICENSE_FETCH_TIMEOUT_MS),
             });
 
             if (res.ok) {

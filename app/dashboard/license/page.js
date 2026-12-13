@@ -35,7 +35,15 @@ export default function LicensePage() {
         setIsLoading(true);
         let nextStatus = null;
         try {
-            const res = await fetch('/api/license');
+            // Batas waktu supaya spinner tidak berputar selamanya bila API macet.
+            const controller = new AbortController();
+            const timer = setTimeout(() => controller.abort(), 15000);
+            let res;
+            try {
+                res = await fetch('/api/license', { signal: controller.signal });
+            } finally {
+                clearTimeout(timer);
+            }
             if (res.ok) {
                 const data = await res.json();
                 setStatus(data);

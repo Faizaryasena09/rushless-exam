@@ -30,11 +30,13 @@ ENV APP_TIMEZONE=Asia/Jakarta
 # Lokasi seed HWID persisten. Mount volume ke /app/data di production.
 ENV HWID_DATA_DIR=/app/data
 
-# Install PM2 globally, Redis, dan data zona waktu.
+# Install PM2 globally, Redis, mysqldump, dan data zona waktu.
 # tzdata dibutuhkan agar TZ di atas benar-benar dipakai untuk tanggal/waktu.
+# default-mysql-client menyediakan mysqldump untuk backup pra-migrasi yang
+# cepat; tanpa ini aplikasi memakai backup pure Node yang lambat pada DB besar.
 RUN npm install pm2 -g && \
     apt-get update -qq && \
-    apt-get install -y -qq --no-install-recommends redis-server tzdata && \
+    apt-get install -y -qq --no-install-recommends redis-server tzdata default-mysql-client && \
     apt-get clean && rm -rf /var/lib/apt/lists/*
 
 # Runtime user deterministik: nextjs:nodejs (UID/GID 1001).

@@ -574,6 +574,7 @@ CLI membaca `.env.local` lalu `.env` (nilai yang sudah ada di `process.env` tida
 | `DB_MIGRATION_LOCK_RETRIES` | Jumlah percobaan ulang saat lock dipegang worker lain (default `6`). |
 | `DB_MIGRATION_LOCK_RETRY_DELAY_MS` | Jeda dasar antar percobaan lock, dikali nomor percobaan (default `2000`). |
 | `DB_BACKUP_TIMEOUT_MS` | Batas waktu `mysqldump` sebelum dianggap menggantung (default `300000` = 5 menit). |
+| `DB_SKIP_MIGRATION_BACKUP` | `1` = lewati backup pra-migrasi. Hanya untuk darurat saat DB sangat besar; migrasi aplikasi bersifat additive (tidak menghapus data). |
 
 Ganti file env dengan `--env-file <path>` bila perlu.
 
