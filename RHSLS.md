@@ -570,6 +570,10 @@ CLI membaca `.env.local` lalu `.env` (nilai yang sudah ada di `process.env` tida
 | `REDIS_HOST`, `REDIS_PORT`, `REDIS_PASSWORD`, `REDIS_DB` | Koneksi Redis (opsional) |
 | `RHSLS_UPLOADS_DIR` | Lokasi folder upload (default `public/uploads`) |
 | `RHSLS_BACKUP_DIR` | Lokasi folder backup (default `backups/`). Dipakai juga untuk backup pra-migrasi auto-migrasi (`<dir>/migrations`). Bila tidak writable, aplikasi jatuh ke `$TMPDIR/rushless-backups`. |
+| `DB_MIGRATION_LOCK_TIMEOUT` | Detik menunggu MySQL advisory lock per percobaan (default `20`). |
+| `DB_MIGRATION_LOCK_RETRIES` | Jumlah percobaan ulang saat lock dipegang worker lain (default `6`). |
+| `DB_MIGRATION_LOCK_RETRY_DELAY_MS` | Jeda dasar antar percobaan lock, dikali nomor percobaan (default `2000`). |
+| `DB_BACKUP_TIMEOUT_MS` | Batas waktu `mysqldump` sebelum dianggap menggantung (default `300000` = 5 menit). |
 
 Ganti file env dengan `--env-file <path>` bila perlu.
 

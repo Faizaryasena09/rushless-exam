@@ -842,6 +842,66 @@ const SCHEMA_COLUMNS = [
 
 let ensureDatabaseReadyPromise = globalThis.__rhsDbReadyPromise || null;
 
+// Lock auto-migrasi. Nama lock ikut nama database supaya beberapa instalasi
+// yang berbagi satu server MySQL tidak saling mengunci (GET_LOCK bersifat
+// server-wide, bukan per-database). Batas panjang nama lock MySQL = 64 char.
+const SCHEMA_LOCK_NAME = (() => {
+  const base = `rhs_schema_lock:${dbConfig.database || 'default'}`;
+  return base.length > 64 ? base.slice(0, 64) : base;
+})();
+// Detik menunggu GET_LOCK per percobaan.
+const SCHEMA_LOCK_TIMEOUT = toPositiveInt(process.env.DB_MIGRATION_LOCK_TIMEOUT, 20);
+// Jumlah percobaan ulang bila lock sedang dipegang worker lain.
+const SCHEMA_LOCK_RETRIES = toNonNegativeInt(process.env.DB_MIGRATION_LOCK_RETRIES, 6);
+const SCHEMA_LOCK_RETRY_DELAY_MS = toPositiveInt(process.env.DB_MIGRATION_LOCK_RETRY_DELAY_MS, 2000);
+// Batas waktu perintah mysqldump. Tanpa ini, mysqldump yang menggantung akan
+// menahan advisory lock selamanya dan memblokir semua worker lain.
+const BACKUP_COMMAND_TIMEOUT_MS = toPositiveInt(process.env.DB_BACKUP_TIMEOUT_MS, 5 * 60 * 1000);
+
+function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function schemaNeedsMigration(plan) {
+  return plan.missingTables.length > 0 || plan.missingColumns.length > 0;
+}
+
+// Baca rencana skema; buat database/tabel dasar bila masih kosong. Aman
+// dijalankan tanpa lock karena semua DDL dasarnya idempotent (IF NOT EXISTS).
+async function loadSchemaState() {
+  let plan;
+  let freshInstall = false;
+
+  try {
+    plan = await getSchemaPlan();
+  } catch (error) {
+    const databaseMissing = error?.code === 'ER_BAD_DB_ERROR' || error?.errno === 1049;
+    if (!databaseMissing) throw error;
+    await setupDatabase();
+    freshInstall = true;
+    plan = await getSchemaPlan();
+  }
+
+  if (plan.existingTableCount === 0) {
+    await setupDatabase();
+    freshInstall = true;
+    plan = await getSchemaPlan();
+  }
+
+  return { plan, freshInstall };
+}
+
+async function tryAcquireSchemaLock(connection) {
+  const [rows] = await connection.query('SELECT GET_LOCK(?, ?) AS locked', [SCHEMA_LOCK_NAME, SCHEMA_LOCK_TIMEOUT]);
+  return Number(rows?.[0]?.locked) === 1;
+}
+
+async function releaseSchemaLock(connection) {
+  try {
+    await connection.query('SELECT RELEASE_LOCK(?)', [SCHEMA_LOCK_NAME]);
+  } catch { /* abaikan */ }
+}
+
 async function getSchemaPlan() {
   const [tableRows, columnRows] = await Promise.all([
     queryRaw({
@@ -964,10 +1024,18 @@ async function createMysqldumpBackup(targetPath) {
     let exitCode = null;
     let fileFinished = false;
     let settled = false;
+    let timer = null;
 
+    const clearTimer = () => {
+      if (timer) {
+        clearTimeout(timer);
+        timer = null;
+      }
+    };
     const fail = (error) => {
       if (settled) return;
       settled = true;
+      clearTimer();
       try { out.destroy(); } catch { /* abaikan */ }
       reject(error);
     };
@@ -975,9 +1043,16 @@ async function createMysqldumpBackup(targetPath) {
       if (settled) return;
       if (exitCode === 0 && fileFinished) {
         settled = true;
+        clearTimer();
         resolve();
       }
     };
+
+    timer = setTimeout(() => {
+      try { child.kill('SIGKILL'); } catch { /* abaikan */ }
+      fail(new Error(`mysqldump melebihi batas waktu ${Math.round(BACKUP_COMMAND_TIMEOUT_MS / 1000)}s`));
+    }, BACKUP_COMMAND_TIMEOUT_MS);
+    if (typeof timer.unref === 'function') timer.unref();
 
     child.stderr.on('data', (chunk) => {
       stderr += chunk.toString();
@@ -1115,17 +1190,14 @@ async function ensureDatabaseExists() {
   });
   let lockAcquired = false;
   try {
-    const [lockRows] = await serverConnection.query("SELECT GET_LOCK('rhs_auto_schema_lock', 15) AS locked");
-    lockAcquired = Number(lockRows?.[0]?.locked) === 1;
+    lockAcquired = await tryAcquireSchemaLock(serverConnection);
     if (!lockAcquired) {
-      throw new Error('Tidak dapat memperoleh advisory lock saat membuat database.');
+      throw new Error(`Tidak dapat memperoleh advisory lock ${SCHEMA_LOCK_NAME} saat membuat database.`);
     }
     await serverConnection.query(`CREATE DATABASE IF NOT EXISTS ${mysqlBase.escapeId(String(dbConfig.database || ''))}`);
   } finally {
     if (lockAcquired) {
-      try {
-        await serverConnection.query("SELECT RELEASE_LOCK('rhs_auto_schema_lock')");
-      } catch { /* abaikan */ }
+      await releaseSchemaLock(serverConnection);
     }
     try {
       await serverConnection.end();
@@ -1134,41 +1206,61 @@ async function ensureDatabaseExists() {
 }
 
 async function runEnsureDatabaseReady() {
+  await ensureDatabaseExists();
+
+  // Jalur cepat: kalau skema sudah lengkap, tidak perlu lock sama sekali.
+  // Ini mencegah worker yang sehat ikut gagal hanya karena worker lain
+  // sedang memegang lock migrasi.
+  let state = await loadSchemaState();
+  if (!schemaNeedsMigration(state.plan)) {
+    return { success: true, freshInstall: state.freshInstall, migrated: false };
+  }
+
   let lockConnection;
   let lockAcquired = false;
 
   try {
-    await ensureDatabaseExists();
-    lockConnection = await pool.getConnection();
-    const [lockRows] = await lockConnection.query("SELECT GET_LOCK('rhs_auto_schema_lock', 15) AS locked");
-    lockAcquired = Number(lockRows?.[0]?.locked) === 1;
+    // Koneksi khusus untuk advisory lock, bukan dari pool. Kalau lock memakai
+    // koneksi pool lalu proses migrasi butuh koneksi pool lain (backup,
+    // ALTER TABLE), pool kecil (mis. DB_POOL_SIZE=1) bisa deadlock: lock
+    // ditahan selamanya dan semua worker lain gagal GET_LOCK.
+    lockConnection = await mysql.createConnection({
+      host: dbConfig.host,
+      port: dbConfig.port,
+      user: dbConfig.user,
+      password: dbConfig.password,
+      connectTimeout: dbConfig.connectTimeout,
+      charset: 'utf8mb4',
+    });
+
+    for (let attempt = 0; attempt <= SCHEMA_LOCK_RETRIES; attempt += 1) {
+      // Cek ulang sebelum menunggu: worker lain mungkin baru selesai migrasi.
+      state = await loadSchemaState();
+      if (!schemaNeedsMigration(state.plan)) {
+        return { success: true, freshInstall: state.freshInstall, migrated: false };
+      }
+
+      lockAcquired = await tryAcquireSchemaLock(lockConnection);
+      if (lockAcquired) break;
+
+      if (attempt < SCHEMA_LOCK_RETRIES) {
+        const waitMs = SCHEMA_LOCK_RETRY_DELAY_MS * (attempt + 1);
+        console.warn(`[ensureDatabaseReady] Lock ${SCHEMA_LOCK_NAME} sedang dipakai worker lain. Coba lagi dalam ${Math.round(waitMs / 1000)}s (${attempt + 1}/${SCHEMA_LOCK_RETRIES}).`);
+        await sleep(waitMs);
+      }
+    }
+
     if (!lockAcquired) {
-      throw new Error('Tidak dapat memperoleh MySQL advisory lock untuk auto-migrasi.');
+      throw new Error(`Tidak dapat memperoleh MySQL advisory lock ${SCHEMA_LOCK_NAME} setelah ${SCHEMA_LOCK_RETRIES + 1} percobaan (${SCHEMA_LOCK_TIMEOUT}s per percobaan).`);
     }
 
-    let plan;
-    let freshInstall = false;
-
-    try {
-      plan = await getSchemaPlan();
-    } catch (error) {
-      const databaseMissing = error?.code === 'ER_BAD_DB_ERROR' || error?.errno === 1049;
-      if (!databaseMissing) throw error;
-      await setupDatabase();
-      freshInstall = true;
-      plan = await getSchemaPlan();
+    // Rencana bisa berubah selama menunggu lock; baca ulang di dalam lock.
+    state = await loadSchemaState();
+    if (!schemaNeedsMigration(state.plan)) {
+      return { success: true, freshInstall: state.freshInstall, migrated: false };
     }
 
-    if (plan.existingTableCount === 0) {
-      await setupDatabase();
-      freshInstall = true;
-      plan = await getSchemaPlan();
-    }
-
-    const needsMigration = plan.missingTables.length > 0 || plan.missingColumns.length > 0;
-    if (!needsMigration) {
-      return { success: true, freshInstall, migrated: false };
-    }
+    const { plan, freshInstall } = state;
 
     // Database existing yang akan diubah wajib memiliki backup valid.
     if (!freshInstall && plan.existingTableCount > 0) {
@@ -1181,11 +1273,11 @@ async function runEnsureDatabaseReady() {
   } finally {
     if (lockConnection) {
       if (lockAcquired) {
-        try {
-          await lockConnection.query("SELECT RELEASE_LOCK('rhs_auto_schema_lock')");
-        } catch { /* abaikan */ }
+        await releaseSchemaLock(lockConnection);
       }
-      lockConnection.release();
+      try {
+        await lockConnection.end();
+      } catch { /* abaikan */ }
     }
   }
 }
