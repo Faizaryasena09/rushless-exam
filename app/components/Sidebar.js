@@ -3,7 +3,7 @@
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import { useEffect, useState } from 'react';
-import { Presentation, ChevronDown, IdCard, ClipboardList, ScrollText, DoorOpen } from 'lucide-react';
+import { Presentation, ChevronDown, IdCard, ClipboardList, ScrollText, DoorOpen, CalendarClock } from 'lucide-react';
 import { useLanguage } from '@/app/context/LanguageContext';
 import { useUser } from '@/app/context/UserContext';
 import { htmlToPlainText } from '@/app/lib/utils';
@@ -73,6 +73,7 @@ const Icons = {
   Rooms: () => <DoorOpen className="w-5 h-5" />,
   Attendance: () => <ClipboardList className="w-5 h-5" />,
   ExamMinutes: () => <ScrollText className="w-5 h-5" />,
+  ExamSchedule: () => <CalendarClock className="w-5 h-5" />,
 };
 
 const Sidebar = ({ sidebarOpen, setSidebarOpen, license = null }) => {
@@ -140,6 +141,7 @@ const Sidebar = ({ sidebarOpen, setSidebarOpen, license = null }) => {
     { href: '/dashboard/administrasi/kartu-peserta', label: t('nav_participant_cards'), icon: Icons.ParticipantCards, roles: ['admin', 'teacher'] },
     { href: '/dashboard/administrasi/presensi', label: t('nav_attendance_sheet'), icon: Icons.Attendance, roles: ['admin', 'teacher'] },
     { href: '/dashboard/administrasi/berita-acara', label: t('nav_exam_minutes'), icon: Icons.ExamMinutes, roles: ['admin', 'teacher'] },
+    { href: '/dashboard/administrasi/jadwal', label: t('nav_exam_schedule'), icon: Icons.ExamSchedule, roles: ['admin', 'teacher'] },
   ].filter(link => licenseActive && link.roles.includes(userRole));
 
   const adminLinks = [

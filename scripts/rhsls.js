@@ -23,9 +23,21 @@ const redis = require('./rhsls/lib/redis');
 
 const VERSION = '1.0.0';
 const CWD = process.cwd();
+const PROJECT_ROOT = path.resolve(__dirname, '..');
 
-// muat environment lebih dulu (db/redis membaca process.env saat import)
-loadEnv(CWD);
+// muat environment lebih dulu (db/redis membaca process.env saat import).
+// Mendukung `--env-file <path>`, dan kalau dijalankan dari subfolder (mis.
+// `scripts/`) tetap menemukan .env di root proyek.
+const envFileArg = (() => {
+    const idx = process.argv.indexOf('--env-file');
+    if (idx !== -1 && process.argv[idx + 1]) return process.argv[idx + 1];
+    return undefined;
+})();
+
+loadEnv(CWD, envFileArg);
+if (!envFileArg && PROJECT_ROOT !== CWD) {
+    loadEnv(PROJECT_ROOT);
+}
 
 // kumpulkan perintah
 const COMMANDS = [];
