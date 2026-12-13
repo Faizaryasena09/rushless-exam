@@ -6,13 +6,24 @@ DATA_REDIS_DIR="/app/data/redis"
 UPLOADS_DIR="/app/public/uploads"
 LOGS_DIR="/app/logs"
 
-# Jika container dijalankan sebagai root (mis. override USER), rapikan owner
-# volume sekali di awal. Normalnya image berjalan sebagai nextjs (UID 1001),
-# jadi blok ini tidak dieksekusi.
+# Jika container dijalankan sebagai root (default image: USER root), rapikan
+# owner volume sekali di awal, lalu langsung turun ke user runtime nextjs.
+# Ini yang membuat bind-mount host yang ter-mount root:root (mis.
+# /var/lib/rushless-data/uploads) tetap bisa ditulis aplikasi, sehingga
+# import soal / upload gambar tidak gagal dengan EACCES.
+# Sisa entrypoint & PM2 berjalan sebagai nextjs (UID 1001), bukan root.
 if [ "$(id -u)" = "0" ]; then
   mkdir -p "$DATA_REDIS_DIR" "$UPLOADS_DIR" "$LOGS_DIR" /app/backups 2>/dev/null || true
   chown -R nextjs:nodejs /app/data "$UPLOADS_DIR" "$LOGS_DIR" /app/backups 2>/dev/null || true
   chmod -R ug+rwX /app/data "$UPLOADS_DIR" "$LOGS_DIR" /app/backups 2>/dev/null || true
+
+  if command -v gosu >/dev/null 2>&1; then
+    # Ulangi entrypoint ini sebagai nextjs agar semua cek writability di bawah
+    # diuji dengan user yang sebenarnya dipakai aplikasi.
+    exec gosu nextjs:nodejs "$0" "$@"
+  else
+    echo "[entrypoint] WARNING: gosu tidak ditemukan, container tetap berjalan sebagai root." >&2
+  fi
 fi
 
 ensure_writable_dir() {

@@ -34,9 +34,11 @@ ENV HWID_DATA_DIR=/app/data
 # tzdata dibutuhkan agar TZ di atas benar-benar dipakai untuk tanggal/waktu.
 # default-mysql-client menyediakan mysqldump untuk backup pra-migrasi yang
 # cepat; tanpa ini aplikasi memakai backup pure Node yang lambat pada DB besar.
+# gosu dipakai entrypoint untuk turun dari root ke user nextjs setelah
+# memperbaiki owner volume (lihat blok USER di bawah).
 RUN npm install pm2 -g && \
     apt-get update -qq && \
-    apt-get install -y -qq --no-install-recommends redis-server tzdata default-mysql-client && \
+    apt-get install -y -qq --no-install-recommends redis-server tzdata default-mysql-client gosu && \
     apt-get clean && rm -rf /var/lib/apt/lists/*
 
 # Runtime user deterministik: nextjs:nodejs (UID/GID 1001).
@@ -89,7 +91,12 @@ RUN mkdir -p /app/data/redis /app/public/uploads /app/backups /app/logs /app/log
     chown -R nextjs:nodejs /app/data /app/public/uploads /app/backups /app/logs && \
     chmod -R 775 /app/data /app/public/uploads /app/backups /app/logs
 
-USER nextjs
+# Container start sebagai root HANYA agar entrypoint bisa memperbaiki owner
+# volume host (mis. /var/lib/rushless-data/uploads yang ter-mount root:root).
+# Entrypoint langsung turun ke user nextjs (UID 1001) lewat gosu sebelum
+# aplikasi/PM2 dijalankan, jadi proses runtime tetap non-root.
+# Tanpa ini, folder upload tidak bisa ditulis dan import soal gagal EACCES.
+USER root
 
 EXPOSE 3000
 ENV PORT 3000
