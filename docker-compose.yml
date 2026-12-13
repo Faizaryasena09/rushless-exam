@@ -30,12 +30,15 @@ services:
       #   sudo install -d -o 1001 -g 1001 -m 775 /var/lib/rushless-data/uploads
       #   sudo install -d -o 1001 -g 1001 -m 775 /var/lib/rushless-data/data
       #   sudo install -d -o 1001 -g 1001 -m 775 /var/lib/rushless-data/data/redis
-      #   sudo chown -R 1001:1001 /var/lib/rushless-data/uploads /var/lib/rushless-data/data
+      #   sudo install -d -o 1001 -g 1001 -m 775 /var/lib/rushless-data/backups
+      #   sudo chown -R 1001:1001 /var/lib/rushless-data/uploads /var/lib/rushless-data/data /var/lib/rushless-data/backups
       # Jika owner volume belum benar, entrypoint otomatis memakai
       # /app/logs/redis (non-persisten) agar Redis tidak gagal start.
       - /var/lib/rushless-data/uploads:/app/public/uploads
       # Seed HWID persisten + data runtime aplikasi (bertahan lintas rebuild/recreate)
       - /var/lib/rushless-data/data:/app/data
+      # Backup pra-migrasi (auto-migrasi) supaya tidak hilang saat container dibuat ulang.
+      - /var/lib/rushless-data/backups:/app/backups
       # Machine ID host sebagai fallback anchor HWID yang stabil (read-only).
       - /etc/machine-id:/etc/machine-id:ro
       # Opsi tambahan: Jika privileged: true masih belum cukup di beberapa OS,

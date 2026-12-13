@@ -1,6 +1,7 @@
 import mysql from "mysql2/promise";
 import mysqlBase from "mysql2";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import zlib from "node:zlib";
 import { spawn } from "node:child_process";
@@ -880,7 +881,38 @@ async function runSafeSchemaSync(plan) {
 }
 
 function migrationBackupDir() {
-  return path.join(process.cwd(), 'backups', 'migrations');
+  const configured = (process.env.RHSLS_BACKUP_DIR || '').trim();
+  const baseDir = configured
+    ? (path.isAbsolute(configured) ? configured : path.resolve(process.cwd(), configured))
+    : path.join(process.cwd(), 'backups');
+  return path.join(baseDir, 'migrations');
+}
+
+// Folder backup bisa saja tidak writable (mis. root filesystem container
+// di-mount read-only atau direktori /app dimiliki user lain). Coba lokasi
+// utama dulu, lalu jatuh ke temp dir supaya auto-migrasi tidak mati total.
+function ensureWritableBackupDir() {
+  const primary = migrationBackupDir();
+  const candidates = [
+    primary,
+    path.join(os.tmpdir(), 'rushless-backups', 'migrations'),
+  ];
+
+  let lastError;
+  for (const dir of candidates) {
+    try {
+      fs.mkdirSync(dir, { recursive: true });
+      fs.accessSync(dir, fs.constants.W_OK);
+      if (dir !== primary) {
+        console.warn(`[backup] Folder backup ${primary} tidak bisa ditulis (${lastError?.code || 'EACCES'}). Memakai ${dir}. Set RHSLS_BACKUP_DIR ke folder writable agar backup persisten.`);
+      }
+      return dir;
+    } catch (error) {
+      lastError = error;
+    }
+  }
+
+  throw new Error(`${lastError?.message || 'tidak ada folder backup yang writable'} (dicoba: ${candidates.join(', ')})`);
 }
 
 function rotateMigrationBackups(dirName) {
@@ -1033,8 +1065,7 @@ async function createNodeBackup(targetPath) {
 }
 
 export async function createPreMigrationBackup() {
-  const dirName = migrationBackupDir();
-  fs.mkdirSync(dirName, { recursive: true });
+  const dirName = ensureWritableBackupDir();
   const timestamp = new Date().toISOString().replace(/[:.]/g, '-');
   const targetPath = path.join(dirName, `pre-migrate-${timestamp}.sql.gz`);
 

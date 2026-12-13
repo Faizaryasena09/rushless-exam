@@ -83,9 +83,9 @@ RUN chmod +x /app/rhsls.js && \
 # Pastikan folder runtime (uploads, data HWID, Redis, dan logs fallback) ada,
 # dimiliki user runtime, dan bisa ditulis. Tidak ada COPY setelah blok ini
 # yang menimpa ownership.
-RUN mkdir -p /app/data/redis /app/public/uploads /app/logs /app/logs/system && \
-    chown -R nextjs:nodejs /app/data /app/public/uploads /app/logs && \
-    chmod -R 775 /app/data /app/public/uploads /app/logs
+RUN mkdir -p /app/data/redis /app/public/uploads /app/backups /app/logs /app/logs/system && \
+    chown -R nextjs:nodejs /app/data /app/public/uploads /app/backups /app/logs && \
+    chmod -R 775 /app/data /app/public/uploads /app/backups /app/logs
 
 USER nextjs
 

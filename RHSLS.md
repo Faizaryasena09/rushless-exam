@@ -569,7 +569,7 @@ CLI membaca `.env.local` lalu `.env` (nilai yang sudah ada di `process.env` tida
 | `DB_HOST`, `DB_PORT`, `DB_USER`, `DB_PASSWORD`, `DB_NAME` | Koneksi MySQL |
 | `REDIS_HOST`, `REDIS_PORT`, `REDIS_PASSWORD`, `REDIS_DB` | Koneksi Redis (opsional) |
 | `RHSLS_UPLOADS_DIR` | Lokasi folder upload (default `public/uploads`) |
-| `RHSLS_BACKUP_DIR` | Lokasi folder backup (default `backups/`) |
+| `RHSLS_BACKUP_DIR` | Lokasi folder backup (default `backups/`). Dipakai juga untuk backup pra-migrasi auto-migrasi (`<dir>/migrations`). Bila tidak writable, aplikasi jatuh ke `$TMPDIR/rushless-backups`. |
 
 Ganti file env dengan `--env-file <path>` bila perlu.
 
