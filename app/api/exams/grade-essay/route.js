@@ -70,7 +70,7 @@ export async function POST(request) {
         }
 
         const answerRows = await query({
-            query: 'SELECT id FROM rhs_student_answer WHERE attempt_id = ? AND question_id = ?',
+            query: 'SELECT id, grading_note FROM rhs_student_answer WHERE attempt_id = ? AND question_id = ?',
             values: [attemptId, questionId],
         });
         if (answerRows.length === 0) {
@@ -80,11 +80,16 @@ export async function POST(request) {
         const maxPoints = Number(question.points) || 0;
         const rawScore = body.score;
         const clearing = rawScore === null || rawScore === undefined || rawScore === '';
+        const hasNotePayload = typeof body.note === 'string';
+        const note = hasNotePayload
+            ? body.note.trim().slice(0, 1000)
+            : (answerRows[0].grading_note || '');
 
         if (clearing) {
             await query({
                 query: `UPDATE rhs_student_answer
-                        SET manual_score = NULL, graded_by = NULL, graded_at = NULL
+                        SET manual_score = NULL, graded_by = NULL, graded_at = NULL,
+                            grading_note = NULL
                         WHERE attempt_id = ? AND question_id = ?`,
                 values: [attemptId, questionId],
             });
@@ -98,9 +103,9 @@ export async function POST(request) {
             await query({
                 query: `UPDATE rhs_student_answer
                         SET manual_score = ?, score_earned = ?, is_correct = ?,
-                            graded_by = ?, graded_at = NOW()
+                            graded_by = ?, graded_at = NOW(), grading_note = ?
                         WHERE attempt_id = ? AND question_id = ?`,
-                values: [finalScore, finalScore, finalScore > 0, session.user.id, attemptId, questionId],
+                values: [finalScore, finalScore, finalScore > 0, session.user.id, note || null, attemptId, questionId],
             });
         }
 

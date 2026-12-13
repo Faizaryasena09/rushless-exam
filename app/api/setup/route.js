@@ -253,6 +253,7 @@ export async function syncSchemaSafely() {
     ['rhs_student_answer', 'manual_score', 'FLOAT NULL DEFAULT NULL'],
     ['rhs_student_answer', 'graded_by', 'INT NULL DEFAULT NULL'],
     ['rhs_student_answer', 'graded_at', 'DATETIME NULL DEFAULT NULL'],
+    ['rhs_student_answer', 'grading_note', 'TEXT NULL DEFAULT NULL'],
 
     ['rhs_exam_categories', 'is_hidden', 'BOOLEAN NOT NULL DEFAULT FALSE'],
     ['rhs_exam_categories', 'sort_order', 'INT DEFAULT 0'],

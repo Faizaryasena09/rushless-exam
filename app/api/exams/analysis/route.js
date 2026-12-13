@@ -171,7 +171,7 @@ export async function GET(request) {
     const studentAnswers = await query({
         query: `
             SELECT question_id, selected_option, is_correct, score_earned,
-                   manual_score, graded_by, graded_at
+                   manual_score, graded_by, graded_at, grading_note
             FROM rhs_student_answer 
             WHERE attempt_id = ?
         `,
@@ -219,6 +219,7 @@ export async function GET(request) {
             manualScore: studentAns?.manual_score ?? null,
             gradedBy: studentAns?.graded_by ?? null,
             gradedAt: studentAns?.graded_at ?? null,
+            gradingNote: studentAns?.grading_note ?? null,
             scoringStrategy: q.scoring_strategy
         };
     });

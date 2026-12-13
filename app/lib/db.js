@@ -400,6 +400,7 @@ export async function ensureManualGradingSchema() {
         await addColumnIfMissing(query, 'rhs_student_answer', 'manual_score', 'FLOAT NULL DEFAULT NULL');
         await addColumnIfMissing(query, 'rhs_student_answer', 'graded_by', 'INT NULL DEFAULT NULL');
         await addColumnIfMissing(query, 'rhs_student_answer', 'graded_at', 'DATETIME NULL DEFAULT NULL');
+        await addColumnIfMissing(query, 'rhs_student_answer', 'grading_note', 'TEXT NULL DEFAULT NULL');
         return true;
       } catch (error) {
         console.error('[ensureManualGradingSchema] Gagal menyiapkan kolom nilai manual:', error.message);

@@ -12,6 +12,8 @@ import {
 import { toast } from 'sonner';
 import dynamic from 'next/dynamic';
 import BankPickerModal from '@/app/components/bank/BankPickerModal';
+import CrossFormatImportSection from '@/app/components/questions/CrossFormatImportSection';
+import CrossFormatExportMenu from '@/app/components/questions/CrossFormatExportMenu';
 import MatrixEditor from '@/app/components/exam/MatrixEditor';
 import { MATRIX_TYPE, MATRIX_SENTINEL, DEFAULT_MATRIX_COLUMNS, normalizeMatrixColumns, normalizeMatrixItems, normalizeMatrixKeys, getMatrixKeys, unlabeledColumnError } from '@/app/lib/matrix';
 
@@ -1967,6 +1969,19 @@ const ExportModal = ({ isOpen, onClose, examId, examName }) => {
                     </div>
                 </div>
             )}
+
+            <div className="mt-4 flex flex-wrap items-center justify-between gap-3 border-t border-slate-200 dark:border-slate-800 pt-3">
+                <div>
+                    <p className="text-xs font-bold text-slate-700 dark:text-slate-300">Format Lain</p>
+                    <p className="mt-0.5 text-[11px] font-medium text-slate-500 dark:text-slate-400">Aiken, Moodle GIFT, Moodle XML, Blackboard, CSV Universal.</p>
+                </div>
+                <CrossFormatExportMenu
+                    endpoint="/api/exams/questions/interop"
+                    params={{ exam_id: examId }}
+                    label="Format Lain"
+                    inline
+                />
+            </div>
         </ModalShell>
     );
 };
@@ -2621,6 +2636,11 @@ export default function ManageQuestionsPage() {
                     onQuestionAdded={() => {
                         fetchQuestions({ silent: true });
                     }}
+                />
+                <CrossFormatImportSection
+                    endpoint="/api/exams/questions/interop"
+                    bodyExtra={{ examId }}
+                    onSuccess={() => fetchQuestions({ silent: true })}
                 />
                 </ModalShell>
             )}

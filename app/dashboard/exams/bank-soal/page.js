@@ -32,6 +32,8 @@ import dynamic from 'next/dynamic';
 
 const JoditEditor = dynamic(() => import('jodit-react'), { ssr: false });
 import BankQuestionForm from '@/app/components/bank/BankQuestionForm';
+import CrossFormatImportSection from '@/app/components/questions/CrossFormatImportSection';
+import CrossFormatExportMenu from '@/app/components/questions/CrossFormatExportMenu';
 import MatrixTable from '@/app/components/exam/MatrixTable';
 import {
   MATRIX_TYPE,
@@ -1546,6 +1548,23 @@ function BankExportModal({ isOpen, onClose, currentFolderId, selectedIds, initia
             })}
           </div>
         </div>
+
+        <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-200 dark:border-slate-700 pt-3">
+          <div>
+            <p className="text-xs font-semibold text-slate-700 dark:text-slate-300">Format Lain</p>
+            <p className="mt-0.5 text-[11px] text-slate-400">Aiken, GIFT, Moodle XML, Blackboard, CSV Universal.</p>
+          </div>
+          <CrossFormatExportMenu
+            endpoint="/api/bank/questions/interop"
+            params={scope === 'folder'
+              ? { scope: 'folder', folder_id: currentFolderId }
+              : scope === 'selected'
+                ? { scope: 'selected', question_ids: selectedIds.join(',') }
+                : { scope: 'all' }}
+            label="Format Lain"
+            inline
+          />
+        </div>
       </div>
     </Modal>
   );
@@ -1559,6 +1578,7 @@ function BankImportModal({ folderId, isOpen, onClose, onSuccess }) {
   const [selectedQuestionIds, setSelectedQuestionIds] = useState([]);
   const [loading, setLoading] = useState(true);
   const [transferring, setTransferring] = useState(false);
+  const [importMode, setImportMode] = useState('exam');
 
   useEffect(() => {
     fetchExams();
@@ -1668,7 +1688,27 @@ function BankImportModal({ folderId, isOpen, onClose, onSuccess }) {
           </div>
         )}
 
+        <div className="flex-shrink-0 px-5 sm:px-6 pt-3">
+          <div className="flex gap-1 rounded-xl bg-slate-100 dark:bg-slate-800 p-1">
+            <button
+              type="button"
+              onClick={() => setImportMode('exam')}
+              className={`flex-1 rounded-lg px-3 py-1.5 text-xs font-extrabold transition-colors ${importMode === 'exam' ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-sm' : 'text-slate-500 dark:text-slate-400'}`}
+            >
+              Dari Ujian
+            </button>
+            <button
+              type="button"
+              onClick={() => setImportMode('interop')}
+              className={`flex-1 rounded-lg px-3 py-1.5 text-xs font-extrabold transition-colors ${importMode === 'interop' ? 'bg-white dark:bg-slate-900 text-amber-700 dark:text-amber-300 shadow-sm' : 'text-slate-500 dark:text-slate-400'}`}
+            >
+              Format Lain
+            </button>
+          </div>
+        </div>
+
         {/* Content */}
+        {importMode === 'exam' ? (
         <div className="flex-1 overflow-hidden flex flex-col md:flex-row min-h-0">
           {/* Exam List Sidebar */}
           <div className="w-full md:w-72 shrink-0 border-b md:border-b-0 md:border-r border-slate-200 dark:border-slate-800 p-4 overflow-y-auto bg-slate-50 dark:bg-slate-950/40">
@@ -1779,8 +1819,18 @@ function BankImportModal({ folderId, isOpen, onClose, onSuccess }) {
             )}
           </div>
         </div>
+        ) : (
+          <div className="flex-1 overflow-y-auto p-4">
+            <CrossFormatImportSection
+              endpoint="/api/bank/questions/interop"
+              bodyExtra={{ folderId }}
+              onSuccess={onSuccess}
+              collapsible={false}
+            />
+          </div>
+        )}
 
-        {/* Footer */}
+        {importMode === 'exam' && (
         <div className="flex-shrink-0 px-5 sm:px-6 py-4 border-t border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900/60 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <p className="text-xs text-slate-500 dark:text-slate-400 tabular-nums">
             <span className="font-semibold text-slate-700 dark:text-slate-200">{selectedQuestionIds.length}</span> soal terpilih
@@ -1798,6 +1848,7 @@ function BankImportModal({ folderId, isOpen, onClose, onSuccess }) {
             </ModalButton>
           </div>
         </div>
+        )}
       </div>
     </div>
   );

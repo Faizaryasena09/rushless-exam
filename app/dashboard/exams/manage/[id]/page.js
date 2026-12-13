@@ -4,7 +4,7 @@ import { useParams, useRouter } from 'next/navigation';
 import { useEffect, useState, useCallback, useRef, useMemo } from 'react';
 import Link from 'next/link';
 import { toast } from 'sonner';
-import { ArrowLeft, ClipboardList, ChevronDown, ChevronRight, Check, Plus, CheckCircle2, AlertCircle, AlertTriangle, Info, Clock, Users, ShieldCheck, KeyRound, Calculator } from 'lucide-react';
+import { ArrowLeft, ClipboardList, ChevronDown, ChevronRight, Check, Plus, CheckCircle2, AlertCircle, AlertTriangle, Info, Clock, Users, ShieldCheck, KeyRound, Calculator, PenLine } from 'lucide-react';
 import dynamic from 'next/dynamic';
 import { mysqlToDatetimeLocal, datetimeLocalToMysql, formatDateTime } from '@/app/lib/timezone';
 import { useLanguage } from '@/app/context/LanguageContext';
@@ -101,6 +101,7 @@ export default function ManageExamPage() {
   const [requireAllAnswered, setRequireAllAnswered] = useState(false);
   const [allowCalculator, setAllowCalculator] = useState(false);
   const [allowScratchpad, setAllowScratchpad] = useState(false);
+  const [essaySummary, setEssaySummary] = useState(null);
 
   const [requireToken, setRequireToken] = useState(false);
   const [tokenType, setTokenType] = useState('static');
@@ -218,6 +219,19 @@ export default function ManageExamPage() {
   useEffect(() => {
     fetchExamData();
   }, [fetchExamData]);
+
+  // Ringkasan koreksi esai untuk badge kartu & pill navigasi.
+  useEffect(() => {
+    if (!examId) return undefined;
+    let cancelled = false;
+    fetch(`/api/exams/essay-grading?exam_id=${examId}&summary=1`, { cache: 'no-store' })
+      .then(res => (res.ok ? res.json() : null))
+      .then(payload => {
+        if (!cancelled && payload?.stats) setEssaySummary(payload.stats);
+      })
+      .catch(() => {});
+    return () => { cancelled = true; };
+  }, [examId]);
 
   // Live Auto-Token Poller
   useEffect(() => {
@@ -428,6 +442,24 @@ if (loading) {
               </a>
             );
           })}
+          <Link
+            href={`/dashboard/exams/koreksi-esai/${examId}`}
+            className="group shrink-0 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold border border-amber-200 dark:border-amber-900/60 bg-amber-50 dark:bg-amber-950/30 text-amber-700 dark:text-amber-300 hover:bg-amber-100 dark:hover:bg-amber-950/50 transition-all duration-200"
+          >
+            <PenLine size={13} />
+            Koreksi Esai
+            {essaySummary && (
+              <span className="rounded-md bg-white/80 dark:bg-slate-900/80 px-1.5 py-0.5 text-[10px] font-extrabold tabular-nums">
+                {essaySummary.questionCount === 0
+                  ? 'Tidak ada esai'
+                  : essaySummary.total === 0
+                    ? 'Belum ada jawaban'
+                    : essaySummary.ungraded > 0
+                      ? `${essaySummary.ungraded} belum`
+                      : 'Selesai'}
+              </span>
+            )}
+          </Link>
         </div>
       </nav>
 
@@ -939,6 +971,37 @@ if (loading) {
                 <div className="min-w-0">
                   <p className={`text-sm font-semibold transition-colors ${TONE.emerald.text}`}>Hasil Ujian</p>
                   <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">Lihat skor, analisis jawaban, dan ekspor data.</p>
+                </div>
+                <ChevronRight size={16} className="shrink-0 text-slate-300 dark:text-slate-600 mt-1 transition-transform duration-200 group-hover:translate-x-0.5" />
+              </div>
+            </Link>
+
+            <Link
+              href={`/dashboard/exams/koreksi-esai/${examId}`}
+              className="group block rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 ring-1 ring-slate-200/70 dark:ring-slate-800/70 p-4 transition-all duration-200 hover:-translate-y-0.5 hover:shadow-lg hover:shadow-slate-200/60 dark:hover:shadow-slate-950/50"
+            >
+              <div className="flex items-start gap-3">
+                <span className={`shrink-0 grid place-items-center w-9 h-9 rounded-xl transition-transform duration-200 group-hover:scale-105 ${TONE.amber.icon}`}>
+                  <PenLine size={17} />
+                </span>
+                <div className="min-w-0 flex-1">
+                  <p className={`text-sm font-semibold transition-colors ${TONE.amber.text}`}>Koreksi Esai</p>
+                  <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">Nilai jawaban esai siswa secara manual.</p>
+                  {essaySummary && (
+                    <span className={`mt-2 inline-flex items-center rounded-lg border px-2 py-0.5 text-[10px] font-extrabold ${essaySummary.questionCount === 0
+                      ? 'border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-500 dark:text-slate-400'
+                      : essaySummary.ungraded > 0
+                        ? 'border-amber-200 dark:border-amber-900/60 bg-amber-50 dark:bg-amber-950/40 text-amber-700 dark:text-amber-300'
+                        : 'border-emerald-200 dark:border-emerald-900/60 bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300'}`}>
+                      {essaySummary.questionCount === 0
+                        ? 'Tidak ada soal esai'
+                        : essaySummary.total === 0
+                          ? 'Belum ada jawaban'
+                          : essaySummary.ungraded > 0
+                            ? `${essaySummary.ungraded} belum dinilai`
+                            : 'Semua selesai'}
+                    </span>
+                  )}
                 </div>
                 <ChevronRight size={16} className="shrink-0 text-slate-300 dark:text-slate-600 mt-1 transition-transform duration-200 group-hover:translate-x-0.5" />
               </div>
