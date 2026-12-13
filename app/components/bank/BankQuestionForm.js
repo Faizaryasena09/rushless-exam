@@ -106,9 +106,20 @@ const JoditEditorWithUpload = ({ value, onChange, onBlur, placeholder = '' }) =>
         height: 'auto',
         minHeight: 120,
         placeholder,
-        insertImageAsBase64URL: true,
         hidePoweredByJodit: true,
-        buttons: 'bold,italic,underline,strikethrough,|,ul,ol,|,image,link,align,undo,redo,clearformat'
+        uploader: {
+            insertImageAsBase64URI: true,
+            imagesExtensions: ['jpg', 'jpeg', 'png', 'gif', 'webp', 'svg']
+        },
+        buttons: 'bold,italic,underline,strikethrough,|,ul,ol,|,image,link,align,undo,redo,clearformat',
+        events: {
+            afterInsertImage: (image) => {
+                if (!image || image.tagName !== 'IMG') return;
+                image.style.display = 'inline-block';
+                image.style.verticalAlign = 'middle';
+                image.style.margin = '0.15rem 0.25rem';
+            }
+        }
     }), [placeholder]);
 
     const handleFileSelect = (event) => {
@@ -116,7 +127,13 @@ const JoditEditorWithUpload = ({ value, onChange, onBlur, placeholder = '' }) =>
         if (!file) return;
         const reader = new FileReader();
         reader.onload = (e) => {
-            if (editor.current) editor.current.selection.insertImage(e.target.result);
+            if (editor.current) {
+                editor.current.selection.insertImage(e.target.result, {
+                    display: 'inline-block',
+                    verticalAlign: 'middle',
+                    margin: '0.15rem 0.25rem'
+                });
+            }
         };
         reader.readAsDataURL(file);
         event.target.value = null;

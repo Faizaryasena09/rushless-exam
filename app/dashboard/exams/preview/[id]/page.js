@@ -361,7 +361,7 @@ export default function ExamPreviewPage() {
                                                 {doubtfulAnswers[currentQuestion.id] ? 'Ditandai Ragu' : 'Tandai Ragu'}
                                             </button>
                                         </div>
-                                        <div className="prose prose-slate max-w-none mb-8">
+                                        <div className="prose prose-slate max-w-none mb-8 custom-content-wrapper">
                                             <p className="text-lg md:text-xl font-medium text-slate-800 leading-relaxed" dangerouslySetInnerHTML={{ __html: currentQuestion.question_text }} />
                                         </div>
                                         <div className="space-y-3">
@@ -394,7 +394,7 @@ export default function ExamPreviewPage() {
                                                         return (
                                                             <div key={option.originalKey} onClick={() => handleAnswerSelect(currentQuestion.id, option.originalKey)} className={`group flex items-center gap-4 p-4 rounded-xl border transition-all cursor-pointer relative overflow-hidden ${isSelected ? 'bg-indigo-50 border-indigo-500 shadow-sm ring-1 ring-indigo-500' : 'bg-white border-slate-200 hover:border-slate-300 hover:bg-slate-50'}`}>
                                                                 <div className={`flex-shrink-0 w-8 h-8 flex items-center justify-center rounded-lg text-sm font-bold transition-colors ${isSelected ? 'bg-indigo-600 text-white' : 'bg-slate-100 text-slate-500 group-hover:bg-slate-200'}`}>{optionLabel}</div>
-                                                                <span className={`text-base font-medium ${isSelected ? 'text-indigo-900' : 'text-slate-700'}`} dangerouslySetInnerHTML={{ __html: option.text }} />
+                                                                <span className={`text-base font-medium custom-content-wrapper ${isSelected ? 'text-indigo-900' : 'text-slate-700'}`} dangerouslySetInnerHTML={{ __html: option.text }} />
                                                                 {isSelected && (
                                                                     <div className="absolute right-4 text-indigo-600">
                                                                         {currentQuestion.question_type === 'multiple_choice_complex' ? (
@@ -433,7 +433,7 @@ export default function ExamPreviewPage() {
                                                                      {pIdx + 1}
                                                                   </div>
                                                                   <div className="flex-1 prose prose-sm max-w-none">
-                                                                     <div dangerouslySetInnerHTML={{ __html: pair.p }} className="text-slate-700 font-bold leading-relaxed" />
+                                                                     <div dangerouslySetInnerHTML={{ __html: pair.p }} className="text-slate-700 font-bold leading-relaxed custom-content-wrapper" />
                                                                   </div>
                                                                </div>
                                                                <div className="hidden md:flex items-center">

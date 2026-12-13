@@ -235,10 +235,21 @@ const useJoditConfig = (placeholder) => {
         readonly: false,
         height: 'auto',
         minHeight: 140,
-        insertImageAsBase64URL: true,
         hidePoweredByJodit: true,
+        uploader: {
+            insertImageAsBase64URI: true,
+            imagesExtensions: ['jpg', 'jpeg', 'png', 'gif', 'webp', 'svg']
+        },
         ...(placeholder ? { placeholder } : {}),
-        buttons: 'bold,italic,underline,strikethrough,|,ul,ol,|,outdent,indent,|,font,fontsize,brush,paragraph,|,image,video,table,link,|,align,undo,redo,\n,cut,hr,eraser,copyformat,|,symbol,fullsize,print,about'
+        buttons: 'bold,italic,underline,strikethrough,|,ul,ol,|,outdent,indent,|,font,fontsize,brush,paragraph,|,image,video,table,link,|,align,undo,redo,\n,cut,hr,eraser,copyformat,|,symbol,fullsize,print,about',
+        events: {
+            afterInsertImage: (image) => {
+                if (!image || image.tagName !== 'IMG') return;
+                image.style.display = 'inline-block';
+                image.style.verticalAlign = 'middle';
+                image.style.margin = '0.15rem 0.25rem';
+            }
+        }
     }), [placeholder]);
 };
 
@@ -254,7 +265,11 @@ const JoditEditorWithUpload = ({ value = '', onChange, onBlur, placeholder }) =>
         reader.onload = (e) => {
             const base64Image = e.target.result;
             if (editor.current) {
-                editor.current.selection.insertImage(base64Image);
+                editor.current.selection.insertImage(base64Image, {
+                    display: 'inline-block',
+                    verticalAlign: 'middle',
+                    margin: '0.15rem 0.25rem'
+                });
             }
         };
         reader.readAsDataURL(file);
@@ -2778,7 +2793,7 @@ function QuestionListItem({ question, number, onEdit, onDelete, onDragStart, onD
                     </span>
 
                     <div 
-                        className="text-xs sm:text-sm text-slate-800 dark:text-slate-100 leading-relaxed overflow-hidden max-w-full [&_img]:max-w-full [&_img]:h-auto [&_img]:max-h-96 [&_img]:rounded-xl [&_img]:my-2 [&_img]:block"
+                        className="text-xs sm:text-sm text-slate-800 dark:text-slate-100 leading-relaxed overflow-hidden max-w-full [&_img]:max-w-full [&_img]:h-auto [&_img]:max-h-96 [&_img]:rounded-xl [&_img]:my-1 [&_img]:inline-block [&_img]:align-middle"
                         dangerouslySetInnerHTML={{ __html: q.question_text || '(kosong)' }}
                     />
 

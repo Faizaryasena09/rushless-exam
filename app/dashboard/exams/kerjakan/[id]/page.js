@@ -37,73 +37,6 @@ const isQuestionAnswered = (question, answer) => {
   return true;
 };
 
-/**
- * Bangun Range dari offset teks relatif terhadap container soal.
- * Dipakai CSS Custom Highlight API agar stabilo tidak mengubah DOM/matematika.
- */
-const createTextRangeFromOffsets = (root, start, end) => {
-  if (!root || typeof document === 'undefined') return null;
-  const startOffset = Math.max(0, Math.min(start, end));
-  const endOffset = Math.max(startOffset, Math.max(start, end));
-  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
-  let position = 0;
-  let startNode = null;
-  let endNode = null;
-  let startNodeOffset = 0;
-  let endNodeOffset = 0;
-
-  while (walker.nextNode()) {
-    const node = walker.currentNode;
-    const length = node.textContent.length;
-    if (!startNode && startOffset <= position + length) {
-      startNode = node;
-      startNodeOffset = Math.max(0, startOffset - position);
-    }
-    if (!endNode && endOffset <= position + length) {
-      endNode = node;
-      endNodeOffset = Math.max(0, endOffset - position);
-      break;
-    }
-    position += length;
-  }
-
-  if (!startNode || !endNode) return null;
-  const range = document.createRange();
-  range.setStart(startNode, Math.min(startNodeOffset, startNode.textContent.length));
-  range.setEnd(endNode, Math.min(endNodeOffset, endNode.textContent.length));
-  return range;
-};
-
-/**
- * Bangun ulang HTML soal dengan <mark> stabilo. Dihitung sebagai string React
- * supaya highlight tidak hilang saat timer/re-render halaman.
- */
-const buildHighlightedHtml = (html, ranges = []) => {
-  if (!html || !Array.isArray(ranges) || ranges.length === 0 || typeof document === 'undefined') {
-    return html || '';
-  }
-  const container = document.createElement('div');
-  container.innerHTML = html;
-
-  [...ranges]
-    .sort((a, b) => b.start - a.start)
-    .forEach(item => {
-      const range = createTextRangeFromOffsets(container, item.start, item.end);
-      if (!range) return;
-      const mark = document.createElement('mark');
-      mark.className = item.color === 'green' ? 'exam-highlight-green' : 'exam-highlight-yellow';
-      try {
-        const contents = range.extractContents();
-        mark.appendChild(contents);
-        range.insertNode(mark);
-      } catch {
-        // Lewati range yang tidak bisa dibungkus dengan aman.
-      }
-    });
-
-  return container.innerHTML;
-};
-
 const formatTime = (seconds) => {
   if (seconds === null || seconds < 0) return '00:00:00';
   const h = Math.floor(seconds / 3600);
@@ -196,11 +129,6 @@ const Icons = {
       <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M9 7h6m-6 4h6m-6 4h2m4 0h2M5 3h14a2 2 0 012 2v14a2 2 0 01-2 2H5a2 2 0 01-2-2V5a2 2 0 012-2z" />
     </svg>
   ),
-  Strike: () => (
-    <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="2">
-      <path strokeLinecap="round" strokeLinejoin="round" d="M3 12h18M7 16c.7 1.2 2.3 2 5 2 2.8 0 4.5-1 4.5-2.5 0-1.6-1.7-2.2-4.5-2.7M17 8c-.7-1.2-2.3-2-5-2-2.5 0-4.1.8-4.5 2" />
-    </svg>
-  ),
   Refresh: () => (
     <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
       <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
@@ -212,6 +140,46 @@ const Icons = {
     </svg>
   )
 };
+
+// --- Memoized Answer Option ---
+// Kartu opsi tidak ikut render ulang saat timer atau state halaman berubah.
+const AnswerOption = memo(function AnswerOption({
+  option,
+  optionLabel,
+  questionId,
+  isSelected,
+  isComplex,
+  optionsClass,
+  onSelect,
+}) {
+  return (
+    <div
+      role={isComplex ? 'checkbox' : 'radio'}
+      aria-checked={isSelected}
+      tabIndex={0}
+      onClick={() => onSelect(questionId, option.originalKey)}
+      onKeyDown={(event) => {
+        if (event.key === 'Enter' || event.key === ' ') {
+          event.preventDefault();
+          onSelect(questionId, option.originalKey);
+        }
+      }}
+      className={`group flex items-center gap-3 md:gap-4 p-3 md:p-4 rounded-xl border transition-colors cursor-pointer relative focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 focus-visible:ring-offset-2 dark:focus-visible:ring-offset-slate-800 ${isSelected
+        ? 'bg-indigo-50 dark:bg-indigo-900/30 border-indigo-500 dark:border-indigo-500 ring-1 ring-indigo-500'
+        : 'bg-white dark:bg-slate-700/50 border-slate-200 dark:border-slate-600 hover:border-indigo-400 dark:hover:border-indigo-500 hover:bg-slate-50 dark:hover:bg-slate-700'}`}
+    >
+      <div aria-hidden="true" className={`flex-shrink-0 w-8 h-8 flex items-center justify-center rounded-lg text-sm font-bold transition-colors ${isSelected ? 'bg-indigo-600 text-white' : 'bg-slate-100 dark:bg-slate-600 text-slate-500 dark:text-slate-300 group-hover:bg-indigo-600 group-hover:text-white'}`}>{optionLabel}</div>
+      <div className="overflow-x-auto flex-1 min-w-0 custom-content-wrapper exam-option-content">
+        <div className={`${optionsClass} font-medium ${isSelected ? 'text-indigo-900 dark:text-indigo-200' : 'text-slate-700 dark:text-slate-300 group-hover:text-indigo-900 dark:group-hover:text-white'} break-words`} dangerouslySetInnerHTML={{ __html: option.text }} />
+      </div>
+      {isComplex ? (
+        <div aria-hidden="true" className={`w-6 h-6 rounded flex items-center justify-center border-2 transition-colors ${isSelected ? 'bg-indigo-600 border-indigo-600' : 'border-slate-300 dark:border-slate-500'}`}>
+          {isSelected && <svg className="w-4 h-4 text-white" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="3" d="M5 13l4 4L19 7" /></svg>}
+        </div>
+      ) : null}
+    </div>
+  );
+});
 
 // --- Timer Component ---
 const Timer = memo(({ timeLeft, isHidden, onToggle }) => {
@@ -291,7 +259,7 @@ const QuestionNavigation = memo(({ questions, answers, doubtful, currentIndex, o
   const progress = (answeredCount / questions.length) * 100;
 
   return (
-    <div className="exam-surface bg-white dark:bg-slate-800 rounded-3xl shadow-xl shadow-slate-200/50 dark:shadow-none border border-slate-200 dark:border-slate-700 overflow-hidden sticky top-24 transition-all">
+    <div className="exam-surface bg-white dark:bg-slate-800 rounded-3xl shadow-sm border border-slate-200 dark:border-slate-700 overflow-hidden sticky top-24 transition-all">
       {/* Header with Progress */}
       <div className="exam-surface-soft relative p-5 border-b border-slate-100 dark:border-slate-700 bg-slate-50/30 dark:bg-slate-800/50">
         <div className="flex justify-between items-center mb-4">
@@ -395,8 +363,8 @@ const FinishConfirmationModal = ({ isOpen, onClose, onConfirm, questions, answer
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
-      <div className="absolute inset-0 bg-slate-900/50 backdrop-blur-sm transition-opacity" onClick={onClose}></div>
-      <div className="bg-white dark:bg-slate-800 rounded-2xl shadow-xl w-full max-w-md relative z-10 overflow-hidden transform transition-all scale-100">
+      <div className="absolute inset-0 bg-slate-900/50 transition-opacity" onClick={onClose}></div>
+      <div className="bg-white dark:bg-slate-800 rounded-2xl shadow-sm w-full max-w-md relative z-10 overflow-hidden transform transition-all scale-100">
         <div className="p-6">
           <div className="w-12 h-12 rounded-full bg-indigo-100 dark:bg-indigo-900/40 flex items-center justify-center mb-4 mx-auto text-indigo-600 dark:text-indigo-400">
             <Icons.CheckCircle />
@@ -506,13 +474,11 @@ const LAYOUT_PRESETS = [
 const LAYOUT_STORAGE_PREFIX = 'exam_layout_';
 
 const TEMP_TOOL_STORAGE_PREFIXES = [
-  'exam_highlights_',
-  'exam_strikes_',
   'exam_scratch_canvas_',
   'exam_scratch_notes_',
 ];
 
-/** Hapus stabilo, coretan opsi, kanvas, dan catatan sementara setelah submit. */
+/** Hapus kanvas dan catatan sementara setelah submit. */
 const clearTemporaryExamTools = (examId) => {
   if (typeof window === 'undefined') return;
   TEMP_TOOL_STORAGE_PREFIXES.forEach(prefix => {
@@ -547,12 +513,8 @@ export default function ExamTakingPage() {
   const [layoutReady, setLayoutReady] = useState(false);
   const [showLayoutMenu, setShowLayoutMenu] = useState(false);
   const layoutMenuRef = useRef(null);
-  const [highlights, setHighlights] = useState({});
-  const [strikeMap, setStrikeMap] = useState({});
-  const [reviewToolsReady, setReviewToolsReady] = useState(false);
-  const [highlightToolbar, setHighlightToolbar] = useState(null);
-  const questionTextRef = useRef(null);
   const [showToolkit, setShowToolkit] = useState(false);
+  const [toolkitMounted, setToolkitMounted] = useState(false);
   const toolkitRef = useRef(null);
   const fontSize = layoutSettings.fontSize;
   const [isOnline, setIsOnline] = useState(true);
@@ -560,20 +522,10 @@ export default function ExamTakingPage() {
   const [contentZoom, setContentZoom] = useState(100);
   const [lightboxImage, setLightboxImage] = useState(null);
   const questionCardRef = useRef(null);
+  const [isLowEndDevice, setIsLowEndDevice] = useState(false);
 
   // --- Derived State (Must be before hooks that use these) ---
   const currentQuestion = questions[currentQuestionIndex];
-  const supportsCssHighlights = typeof CSS !== 'undefined'
-    && Boolean(CSS.highlights)
-    && typeof window.Highlight !== 'undefined';
-  const highlightedQuestionHtml = useMemo(() => {
-    const originalHtml = currentQuestion?.question_text || '';
-    if (supportsCssHighlights) return originalHtml;
-    return buildHighlightedHtml(
-      originalHtml,
-      highlights[String(currentQuestion?.id)] || []
-    );
-  }, [currentQuestion?.id, currentQuestion?.question_text, highlights, supportsCssHighlights]);
 
   // Font Size Classes Mapping
   const fontSizeClasses = {
@@ -645,65 +597,15 @@ export default function ExamTakingPage() {
     }
   }, [layoutReady, layoutSettings, examId]);
 
-  // Stabilo & coret opsi: hanya sessionStorage, per ujian.
+  // Deteksi perangkat kelas bawah. Nilai dibaca setelah mount agar tidak
+  // memicu hydration mismatch, lalu root memakai class .exam-lowend.
   useEffect(() => {
-    try {
-      const rawHighlights = window.sessionStorage.getItem(`exam_highlights_${examId}`);
-      const rawStrikes = window.sessionStorage.getItem(`exam_strikes_${examId}`);
-      setHighlights(rawHighlights ? JSON.parse(rawHighlights) : {});
-      setStrikeMap(rawStrikes ? JSON.parse(rawStrikes) : {});
-    } catch {
-      setHighlights({});
-      setStrikeMap({});
-    }
-    setReviewToolsReady(true);
-  }, [examId]);
-
-  useEffect(() => {
-    if (!reviewToolsReady) return;
-    try {
-      window.sessionStorage.setItem(`exam_highlights_${examId}`, JSON.stringify(highlights));
-    } catch {
-      // fallback memori
-    }
-  }, [highlights, reviewToolsReady, examId]);
-
-  useEffect(() => {
-    if (!reviewToolsReady) return;
-    try {
-      window.sessionStorage.setItem(`exam_strikes_${examId}`, JSON.stringify(strikeMap));
-    } catch {
-      // fallback memori
-    }
-  }, [strikeMap, reviewToolsReady, examId]);
-
-  // Browser modern: stabilo via CSS Custom Highlight API agar DOM & seleksi
-  // native tidak disentuh. Browser lama memakai fallback <mark> di HTML.
-  useEffect(() => {
-    if (!supportsCssHighlights) return undefined;
-    const clear = () => {
-      CSS.highlights.delete('exam-yellow');
-      CSS.highlights.delete('exam-green');
-    };
-    clear();
-
-    const container = questionTextRef.current;
-    if (!container || !currentQuestion?.id) return clear;
-
-    const ranges = highlights[String(currentQuestion.id)] || [];
-    const yellow = [];
-    const green = [];
-    ranges.forEach(item => {
-      const range = createTextRangeFromOffsets(container, item.start, item.end);
-      if (!range) return;
-      if (item.color === 'green') green.push(range);
-      else yellow.push(range);
-    });
-
-    if (yellow.length > 0) CSS.highlights.set('exam-yellow', new window.Highlight(...yellow));
-    if (green.length > 0) CSS.highlights.set('exam-green', new window.Highlight(...green));
-    return clear;
-  }, [supportsCssHighlights, highlights, currentQuestion?.id, highlightedQuestionHtml, fontSize, contentZoom]);
+    const cores = navigator.hardwareConcurrency;
+    const memory = navigator.deviceMemory;
+    const lowEnd = (typeof cores === 'number' && cores <= 4)
+      || (typeof memory === 'number' && memory <= 3);
+    setIsLowEndDevice(Boolean(lowEnd));
+  }, []);
 
   // Tutup popover saat klik di luar atau menekan Escape.
   useEffect(() => {
@@ -724,82 +626,15 @@ export default function ExamTakingPage() {
     };
   }, [showLayoutMenu]);
 
-  const handleQuestionTextSelection = useCallback(() => {
-    const container = questionTextRef.current;
-    if (!container || !currentQuestion?.id) return;
-    const selection = window.getSelection();
-    if (!selection || selection.rangeCount === 0) return;
-    const range = selection.getRangeAt(0);
-    if (range.collapsed || !container.contains(range.commonAncestorContainer)) {
-      setHighlightToolbar(null);
-      return;
-    }
-
-    const prefix = document.createRange();
-    prefix.selectNodeContents(container);
-    prefix.setEnd(range.startContainer, range.startOffset);
-    const start = prefix.toString().length;
-    prefix.setEnd(range.endContainer, range.endOffset);
-    const end = prefix.toString().length;
-    if (end <= start) return;
-
-    const rect = range.getBoundingClientRect();
-    setHighlightToolbar({
-      questionId: currentQuestion.id,
-      start,
-      end,
-      x: rect.left + rect.width / 2,
-      y: rect.top,
-    });
-  }, [currentQuestion?.id]);
-
-  const applyTextHighlight = useCallback((color) => {
-    if (!highlightToolbar || highlightToolbar.questionId !== currentQuestion?.id) return;
-    const qid = String(currentQuestion.id);
-    setHighlights(prev => {
-      const next = [...(prev[qid] || []), {
-        start: highlightToolbar.start,
-        end: highlightToolbar.end,
-        color,
-      }].slice(-60);
-      return { ...prev, [qid]: next };
-    });
-    setHighlightToolbar(null);
-  }, [highlightToolbar, currentQuestion?.id]);
-
-  const removeTextHighlight = useCallback(() => {
-    if (!highlightToolbar || highlightToolbar.questionId !== currentQuestion?.id) return;
-    const qid = String(currentQuestion.id);
-    const { start, end } = highlightToolbar;
-    setHighlights(prev => ({
-      ...prev,
-      [qid]: (prev[qid] || []).filter(item => !(item.end > start && item.start < end)),
-    }));
-    setHighlightToolbar(null);
-  }, [highlightToolbar, currentQuestion?.id]);
-
-  const toggleStrike = useCallback((questionId, optionKey) => {
-    const qid = String(questionId);
-    setStrikeMap(prev => {
-      const keys = new Set(prev[qid] || []);
-      if (keys.has(optionKey)) keys.delete(optionKey);
-      else keys.add(optionKey);
-      return { ...prev, [qid]: [...keys] };
-    });
-  }, []);
-
-  // Elemen soal di-memo agar perubahan state mini-toolbar tidak membuat ulang
-  // DOM soal. Ini menjaga seleksi teks native (biru) tetap terlihat.
+  // Elemen soal di-memo agar timer / perubahan state lain tidak membangun ulang
+  // DOM teks soal.
   const questionTextElement = useMemo(() => (
     <div
-      ref={questionTextRef}
-      onMouseUp={handleQuestionTextSelection}
-      onTouchEnd={() => window.setTimeout(handleQuestionTextSelection, 0)}
-      className={`${fsClasses.question} font-medium text-slate-800 dark:text-slate-100 leading-relaxed overflow-x-auto custom-content-wrapper transition-all duration-300 min-w-0 break-words`}
+      className={`${fsClasses.question} font-medium text-slate-800 dark:text-slate-100 leading-relaxed overflow-x-auto custom-content-wrapper min-w-0 break-words`}
       style={{ zoom: `${contentZoom}%` }}
-      dangerouslySetInnerHTML={{ __html: highlightedQuestionHtml }}
+      dangerouslySetInnerHTML={{ __html: currentQuestion?.question_text || '' }}
     />
-  ), [fsClasses.question, contentZoom, highlightedQuestionHtml, handleQuestionTextSelection]);
+  ), [fsClasses.question, contentZoom, currentQuestion?.question_text]);
 
   const navPosition = layoutSettings.navPosition;
   const isSplitAnswer = layoutSettings.answerLayout === 'split';
@@ -1259,6 +1094,16 @@ export default function ExamTakingPage() {
       setSaveStatus('error');
     }
   }, [examId, questions, answers, logAction]);
+
+  // Dispatcher stabil agar kartu opsi yang di-memo tidak ikut render ulang
+  // hanya karena identitas handleAnswerSelect berubah saat jawaban diperbarui.
+  const answerSelectRef = useRef(handleAnswerSelect);
+  useEffect(() => {
+    answerSelectRef.current = handleAnswerSelect;
+  }, [handleAnswerSelect]);
+  const handleAnswerOptionSelect = useCallback((questionId, optionKey) => {
+    answerSelectRef.current(questionId, optionKey);
+  }, []);
 
   const handleMatrixSelect = useCallback(async (questionId, itemId, columnKey) => {
     const qIndex = questions.findIndex(q => q.id === questionId);
@@ -2100,7 +1945,7 @@ return (
       <div className="min-h-screen bg-slate-50 dark:bg-slate-950 px-4 py-8 sm:py-12 flex items-start sm:items-center justify-center">
         <div className="w-full max-w-2xl">
           {/* Kartu */}
-          <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-xl shadow-slate-900/5 dark:shadow-black/40 overflow-hidden">
+          <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-sm overflow-hidden">
 
             {/* Header */}
             <div className="px-5 sm:px-7 pt-6 sm:pt-7 pb-5 border-b border-slate-100 dark:border-slate-800 flex items-center gap-4">
@@ -2162,7 +2007,7 @@ return (
               <div className="px-4 sm:px-5 py-4 rounded-xl bg-slate-50 dark:bg-slate-800/40 border border-slate-200 dark:border-slate-800 max-h-[45vh] overflow-y-auto">
                 {examDetails?.instruction_type === 'custom' && examDetails?.custom_instructions ? (
                   <div
-                    className="prose prose-slate dark:prose-invert max-w-none text-sm text-slate-700 dark:text-slate-300"
+                    className="prose prose-slate dark:prose-invert max-w-none text-sm text-slate-700 dark:text-slate-300 custom-content-wrapper"
                     dangerouslySetInnerHTML={{ __html: examDetails.custom_instructions }}
                   />
                 ) : (
@@ -2252,7 +2097,7 @@ if (showTokenModal) {
 
     return (
       <div className="min-h-screen bg-slate-50 dark:bg-slate-950 px-4 py-10 flex items-center justify-center">
-        <div className="w-full max-w-[400px] rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-xl shadow-slate-900/5 dark:shadow-black/40 overflow-hidden">
+        <div className="w-full max-w-[400px] rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-sm overflow-hidden">
 
           {/* Header */}
           <div className="px-6 pt-6 pb-5 border-b border-slate-100 dark:border-slate-800 flex items-start gap-3">
@@ -2309,8 +2154,8 @@ if (showTokenModal) {
 
         {/* Modal error verifikasi token */}
         {error && !startingExam && (
-          <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/50 dark:bg-black/70 backdrop-blur-sm">
-            <div className="w-full max-w-sm rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-2xl overflow-hidden">
+          <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/50 dark:bg-black/70">
+            <div className="w-full max-w-sm rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-sm overflow-hidden">
               <div className="px-6 pt-6 pb-4 text-center">
                 <div className="w-12 h-12 rounded-xl bg-red-50 dark:bg-red-900/30 border border-red-100 dark:border-red-900/60 flex items-center justify-center mx-auto mb-4">
                   <svg className="w-6 h-6 text-red-600 dark:text-red-400" fill="none" viewBox="0 0 24 24" stroke="currentColor">
@@ -2346,7 +2191,7 @@ if (showTokenModal) {
 
   // --- RENDERING ACTUAL EXAM ---
   return (
-    <div className={`min-h-screen bg-slate-50/50 dark:bg-transparent pb-20 ${layoutThemeClass}`}>
+    <div className={`min-h-screen bg-slate-50/50 dark:bg-transparent pb-20 ${layoutThemeClass} ${isLowEndDevice ? 'exam-lowend' : ''}`}>
       <style dangerouslySetInnerHTML={{ __html: `
           @keyframes fadeInUp {
             from {
@@ -2417,31 +2262,28 @@ if (showTokenModal) {
           .exam-warm .text-slate-700 { color: #3f3a33 !important; }
           .exam-warm .text-slate-600,
           .exam-warm .text-slate-500 { color: #6b6257 !important; }
-          ::highlight(exam-yellow) {
-            background-color: rgba(250, 204, 21, 0.55);
-            color: inherit;
+          /* Perangkat kelas bawah: matikan animasi/transisi berat dan bayangan. */
+          .exam-lowend *,
+          .exam-lowend *::before,
+          .exam-lowend *::after {
+            animation-duration: 0.001ms !important;
+            animation-iteration-count: 1 !important;
+            transition-duration: 0.001ms !important;
+            scroll-behavior: auto !important;
           }
-          ::highlight(exam-green) {
-            background-color: rgba(52, 211, 153, 0.45);
-            color: inherit;
+          .exam-lowend .exam-surface,
+          .exam-lowend .exam-surface * {
+            box-shadow: none !important;
           }
-          mark.exam-highlight-yellow {
-            background-color: rgba(250, 204, 21, 0.55);
-            color: inherit;
-            border-radius: 2px;
-            padding: 0;
-          }
-          mark.exam-highlight-green {
-            background-color: rgba(52, 211, 153, 0.45);
-            color: inherit;
-            border-radius: 2px;
-            padding: 0;
+          .exam-lowend * {
+            -webkit-backdrop-filter: none !important;
+            backdrop-filter: none !important;
           }
       ` }} />
       {/* Offline Alert Banner */}
       {!isOnline && (
         <div className="fixed top-0 left-0 right-0 z-[100] animate-in slide-in-from-top duration-300">
-          <div className="bg-red-600 text-white px-6 py-2 shadow-2xl flex items-center justify-center gap-3">
+          <div className="bg-red-600 text-white px-6 py-2 shadow-sm flex items-center justify-center gap-3">
             <Icons.XCircle />
             <span className="font-bold text-sm tracking-tight animate-pulse">Koneksi Terputus! Cek internet Anda agar jawaban tetap tersinkron.</span>
           </div>
@@ -2451,7 +2293,7 @@ if (showTokenModal) {
       {/* Time Added Notification */}
       {showTimeAddedAlert && (
         <div className="fixed top-20 left-1/2 -translate-x-1/2 z-50 animate-bounce">
-          <div className="bg-indigo-600 text-white px-6 py-3 rounded-2xl shadow-2xl flex items-center gap-3 border-2 border-white dark:border-slate-700">
+          <div className="bg-indigo-600 text-white px-6 py-3 rounded-2xl shadow-sm flex items-center gap-3 border-2 border-white dark:border-slate-700">
             <Icons.Clock />
             <span className="font-bold">Waktu ujian telah ditambahkan oleh pengawas!</span>
           </div>
@@ -2496,7 +2338,10 @@ if (showTokenModal) {
             {(allowCalculator || allowScratchpad) && (
               <div ref={toolkitRef} className="relative">
                 <button
-                  onClick={() => setShowToolkit(prev => !prev)}
+                  onClick={() => {
+                    setToolkitMounted(true);
+                    setShowToolkit(prev => !prev);
+                  }}
                   aria-label="Buka alat bantu kalkulator dan coretan"
                   aria-expanded={showToolkit}
                   className={`flex items-center gap-1.5 p-2.5 rounded-xl transition-all active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 focus-visible:ring-offset-2 dark:focus-visible:ring-offset-slate-800 ${showToolkit
@@ -2508,12 +2353,14 @@ if (showTokenModal) {
                   <Icons.Toolkit />
                   <span className="hidden lg:inline text-xs font-bold">Alat Bantu</span>
                 </button>
-                {showToolkit && (
+                {toolkitMounted && (
                   <ExamToolkit
                     allowCalculator={allowCalculator}
                     allowScratchpad={allowScratchpad}
                     examId={examId}
                     questionId={currentQuestion?.id}
+                    visible={showToolkit}
+                    lowEnd={isLowEndDevice}
                     onClose={() => setShowToolkit(false)}
                     anchorRef={toolkitRef}
                   />
@@ -2522,7 +2369,7 @@ if (showTokenModal) {
             )}
 
             {/* Layout & Tampilan Sementara */}
-            <div ref={layoutMenuRef} className="relative">
+            <div ref={layoutMenuRef}>
               <button
                 onClick={() => setShowLayoutMenu(!showLayoutMenu)}
                 aria-label="Pilihan template dan tampilan ujian"
@@ -2539,7 +2386,7 @@ if (showTokenModal) {
 
               {showLayoutMenu && (
                 <>
-                  <div className="absolute right-0 mt-2 w-[21rem] max-w-[calc(100vw-1.5rem)] max-h-[80vh] overflow-y-auto bg-white dark:bg-slate-800 rounded-2xl shadow-2xl border border-slate-200 dark:border-slate-700 z-50 p-4 animate-in zoom-in-95 duration-200 origin-top-right">
+                  <div className="absolute right-3 top-full z-50 mt-2 w-[calc(100vw-1.5rem)] max-w-[21rem] max-h-[calc(100dvh-5.5rem)] overflow-y-auto overscroll-contain bg-white dark:bg-slate-800 rounded-2xl shadow-sm border border-slate-200 dark:border-slate-700 p-4 animate-in zoom-in-95 duration-200 origin-top-right md:right-[max(2rem,calc((100vw-80rem)/2+2rem))]">
                     <div className="flex items-start justify-between gap-3 mb-3">
                       <div>
                         <h3 className="text-sm font-black text-slate-900 dark:text-white">Tampilan / Layout</h3>
@@ -2860,58 +2707,18 @@ if (showTokenModal) {
                               const isSelected = isComplex
                                 ? (answers[currentQuestion.id] || '').split(',').includes(option.originalKey)
                                 : answers[currentQuestion.id] === option.originalKey;
-                              const supportsStrike = currentQuestion.question_type === 'multiple_choice' || isComplex;
-                              const isStruck = supportsStrike
-                                && (strikeMap[String(currentQuestion.id)] || []).includes(option.originalKey);
 
                               return (
-                                <div
+                                <AnswerOption
                                   key={option.originalKey}
-                                  role={isComplex ? 'checkbox' : 'radio'}
-                                  aria-checked={isSelected}
-                                  tabIndex={0}
-                                  onClick={() => handleAnswerSelect(currentQuestion.id, option.originalKey)}
-                                  onContextMenu={(event) => {
-                                    if (!supportsStrike) return;
-                                    event.preventDefault();
-                                    event.stopPropagation();
-                                    toggleStrike(currentQuestion.id, option.originalKey);
-                                  }}
-                                  onKeyDown={(event) => {
-                                    if (event.key === 'Enter' || event.key === ' ') {
-                                      event.preventDefault();
-                                      handleAnswerSelect(currentQuestion.id, option.originalKey);
-                                    }
-                                  }}
-                                  className={`group flex items-center gap-3 md:gap-4 p-3 md:p-4 rounded-xl border transition-all cursor-pointer relative overflow-hidden focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 focus-visible:ring-offset-2 dark:focus-visible:ring-offset-slate-800 ${isSelected ? 'bg-indigo-50 dark:bg-indigo-900/30 border-indigo-500 dark:border-indigo-500 shadow-sm ring-1 ring-indigo-500' : 'bg-white dark:bg-slate-700/50 border-slate-200 dark:border-slate-600 hover:border-indigo-400 dark:hover:border-indigo-500 hover:bg-slate-50 dark:hover:bg-slate-700'} ${isStruck ? 'opacity-60 hover:opacity-85' : ''}`}
-                                  title={supportsStrike ? 'Klik kanan untuk mencoret opsi ini' : undefined}
-                                >
-                                  <div aria-hidden="true" className={`flex-shrink-0 w-8 h-8 flex items-center justify-center rounded-lg text-sm font-bold transition-colors ${isSelected ? 'bg-indigo-600 text-white' : 'bg-slate-100 dark:bg-slate-600 text-slate-500 dark:text-slate-300 group-hover:bg-indigo-600 group-hover:text-white'}`}>{optionLabel}</div>
-                                  <div className="overflow-x-auto flex-1 min-w-0 custom-content-wrapper">
-                                    <div className={`${fsClasses.options} font-medium transition-all duration-300 ${isSelected ? 'text-indigo-900 dark:text-indigo-200' : 'text-slate-700 dark:text-slate-300 group-hover:text-indigo-900 dark:group-hover:text-white'} break-words ${isStruck ? 'line-through opacity-60' : ''}`} dangerouslySetInnerHTML={{ __html: option.text }} />
-                                  </div>
-                                  {supportsStrike && (
-                                    <button
-                                      type="button"
-                                      onClick={(event) => {
-                                        event.preventDefault();
-                                        event.stopPropagation();
-                                        toggleStrike(currentQuestion.id, option.originalKey);
-                                      }}
-                                      aria-label={isStruck ? `Batalkan coretan opsi ${optionLabel}` : `Coret opsi ${optionLabel}`}
-                                      aria-pressed={isStruck}
-                                      className={`shrink-0 grid h-8 w-8 place-items-center rounded-lg border transition-colors ${isStruck ? 'border-amber-300 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/40 text-amber-700 dark:text-amber-300' : 'border-transparent text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-600 hover:text-slate-600 dark:hover:text-slate-200'}`}
-                                      title={isStruck ? 'Batalkan coretan' : 'Coret opsi pengecoh'}
-                                    >
-                                      <Icons.Strike />
-                                    </button>
-                                  )}
-                                  {isComplex ? (
-                                    <div aria-hidden="true" className={`w-6 h-6 rounded flex items-center justify-center border-2 transition-all ${isSelected ? 'bg-indigo-600 border-indigo-600' : 'border-slate-300 dark:border-slate-500'}`}>
-                                      {isSelected && <svg className="w-4 h-4 text-white" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="3" d="M5 13l4 4L19 7" /></svg>}
-                                    </div>
-                                  ) : null}
-                                </div>
+                                  option={option}
+                                  optionLabel={optionLabel}
+                                  questionId={currentQuestion.id}
+                                  isSelected={isSelected}
+                                  isComplex={isComplex}
+                                  optionsClass={fsClasses.options}
+                                  onSelect={handleAnswerOptionSelect}
+                                />
                               );
                             })}
                           </div>
@@ -2997,16 +2804,18 @@ if (showTokenModal) {
                         }
                         .custom-content-wrapper img {
                             max-width: 100% !important;
-                            max-height: 70vh;
-                            width: auto;
-                            height: auto !important;
+                            max-height: 24rem;
                             object-fit: contain;
                             border-radius: 12px;
-                            margin: 1rem auto;
-                            display: block;
+                            margin: 0.15rem 0.35rem;
+                            display: inline-block !important;
+                            vertical-align: middle;
                             cursor: zoom-in;
                             background-color: rgb(248 250 252);
                             transition: opacity 0.2s ease, box-shadow 0.2s ease;
+                        }
+                        .exam-option-content img {
+                            max-height: 7rem;
                         }
                         .dark .custom-content-wrapper img {
                             background-color: rgb(30 41 59);
@@ -3023,8 +2832,8 @@ if (showTokenModal) {
                         }
                         @media (max-width: 640px) {
                             .custom-content-wrapper img {
-                                max-height: 55vh;
-                                margin: 0.75rem auto;
+                                max-height: 24rem;
+                                margin: 0.15rem 0.25rem;
                             }
                         }
                         @media (prefers-reduced-motion: reduce) {
@@ -3070,7 +2879,7 @@ if (showTokenModal) {
                       </button>
                       {currentQuestionIndex === questions.length - 1 ? (
                         <div className="relative flex-[2] md:flex-none">
-                          <button onClick={handleFinishRequest} disabled={isSubmitDisabled} title={submitTitle} className={`w-full flex items-center justify-center gap-2 px-4 md:px-8 py-3.5 text-xs md:text-sm font-black text-white rounded-xl active:scale-95 transition-all shadow-xl disabled:cursor-not-allowed ${requireAllAnswered && !allAnswered
+                          <button onClick={handleFinishRequest} disabled={isSubmitDisabled} title={submitTitle} className={`w-full flex items-center justify-center gap-2 px-4 md:px-8 py-3.5 text-xs md:text-sm font-black text-white rounded-xl active:scale-95 transition-all shadow-sm disabled:cursor-not-allowed ${requireAllAnswered && !allAnswered
                               ? 'bg-slate-300 dark:bg-slate-700 text-slate-500 dark:text-slate-400 shadow-none'
                               : 'bg-emerald-600 hover:bg-emerald-700 shadow-emerald-100 dark:shadow-none disabled:bg-emerald-300 dark:disabled:bg-emerald-800'
                             }`}>
@@ -3085,7 +2894,7 @@ if (showTokenModal) {
                           </button>
                         </div>
                       ) : (
-                        <button onClick={handleNextQuestion} className="flex-[2] md:flex-none flex items-center justify-center gap-2 px-4 md:px-8 py-3.5 text-xs md:text-sm font-black text-white bg-indigo-600 rounded-xl hover:bg-indigo-700 active:scale-95 transition-all shadow-xl shadow-indigo-100 dark:shadow-none text-center">
+                        <button onClick={handleNextQuestion} className="flex-[2] md:flex-none flex items-center justify-center gap-2 px-4 md:px-8 py-3.5 text-xs md:text-sm font-black text-white bg-indigo-600 rounded-xl hover:bg-indigo-700 active:scale-95 transition-all shadow-sm shadow-indigo-100 dark:shadow-none text-center">
                           Next
                           <Icons.ChevronRight />
                         </button>
@@ -3108,8 +2917,8 @@ if (showTokenModal) {
       {/* Question Navigation Drawer (Mobile only) */}
       <div className={`fixed inset-0 z-50 ${navPosition === 'drawer' ? '' : 'md:hidden'} pointer-events-none`}>
         {/* Backdrop */}
-        <div 
-          className={`absolute inset-0 bg-slate-900/60 backdrop-blur-md transition-opacity duration-300 ${isSidebarVisible ? 'opacity-100 pointer-events-auto' : 'opacity-0 pointer-events-none'}`} 
+        <div
+          className={`absolute inset-0 bg-slate-900/60 transition-opacity duration-300 ${isSidebarVisible ? 'opacity-100 pointer-events-auto' : 'opacity-0 pointer-events-none'}`}
           onClick={() => setIsSidebarVisible(false)}
         ></div>
         
@@ -3120,7 +2929,7 @@ if (showTokenModal) {
           aria-label="Daftar soal"
           aria-hidden={!isSidebarVisible}
           inert={!isSidebarVisible}
-          className={`exam-surface absolute right-0 top-0 h-full w-[85%] sm:w-80 bg-white dark:bg-slate-900 shadow-2xl flex flex-col transition-transform duration-300 ease-[cubic-bezier(0.16,1,0.3,1)] pointer-events-auto ${isSidebarVisible ? 'translate-x-0' : 'translate-x-full'}`}
+          className={`exam-surface absolute right-0 top-0 h-full w-[85%] sm:w-80 bg-white dark:bg-slate-900 shadow-sm flex flex-col transition-transform duration-300 ease-[cubic-bezier(0.16,1,0.3,1)] pointer-events-auto ${isSidebarVisible ? 'translate-x-0' : 'translate-x-full'}`}
         >
 
             {/* Drawer Header */}
@@ -3172,7 +2981,7 @@ if (showTokenModal) {
                   let buttonClass = 'h-12 rounded-2xl text-sm font-black transition-all border-2 relative active:scale-90 flex items-center justify-center ';
 
                   if (isActive) {
-                    buttonClass += 'bg-indigo-600 text-white border-indigo-600 shadow-lg shadow-indigo-200 dark:shadow-none ring-4 ring-indigo-500/10 drop-shadow-md';
+                    buttonClass += 'bg-indigo-600 text-white border-indigo-600 shadow-sm ring-4 ring-indigo-500/10';
                   } else if (isDoubtful) {
                     buttonClass += 'bg-amber-50 dark:bg-amber-900/20 text-amber-600 dark:text-amber-400 border-amber-200 dark:border-amber-800/50 hover:bg-amber-100';
                   } else if (answered) {
@@ -3202,7 +3011,7 @@ if (showTokenModal) {
             <div className="p-6 border-t border-slate-100 dark:border-slate-800 bg-slate-50 dark:bg-slate-800/30">
               <button
                 onClick={() => setIsSidebarVisible(false)}
-                className="w-full py-4 bg-slate-900 dark:bg-white text-white dark:text-slate-900 font-black rounded-2xl shadow-xl hover:bg-slate-800 dark:hover:bg-slate-100 active:scale-[0.98] transition-all uppercase tracking-widest text-xs"
+                className="w-full py-4 bg-slate-900 dark:bg-white text-white dark:text-slate-900 font-black rounded-2xl shadow-sm hover:bg-slate-800 dark:hover:bg-slate-100 active:scale-[0.98] transition-all uppercase tracking-widest text-xs"
               >
                 Tutup Panel
               </button>
@@ -3222,8 +3031,8 @@ if (showTokenModal) {
 
       {/* Violation Locked Overlay */}
       {isViolationLocked && (
-        <div className="fixed inset-0 z-[100] bg-slate-900/90 backdrop-blur-md flex items-center justify-center p-4 overflow-hidden">
-          <div className="bg-white dark:bg-slate-800 rounded-3xl p-8 max-w-md w-full shadow-2xl border border-red-200 dark:border-red-900/30 text-center animate-in zoom-in duration-300">
+        <div className="fixed inset-0 z-[100] bg-slate-900/90 flex items-center justify-center p-4 overflow-hidden">
+          <div className="bg-white dark:bg-slate-800 rounded-3xl p-8 max-w-md w-full shadow-sm border border-red-200 dark:border-red-900/30 text-center animate-in zoom-in duration-300">
             <div className="w-20 h-20 bg-red-100 dark:bg-red-900/40 rounded-full flex items-center justify-center mx-auto mb-6 text-red-600 dark:text-red-400">
               <svg className="w-10 h-10" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                 <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M12 15v2m0 0v2m0-2h2m-2 0H10m4-11a4 4 0 11-8 0 4 4 0 018 0zm-4 7v1a3 3 0 00-3 3v1h10v-1a3 3 0 00-3-3v-1" />
@@ -3250,53 +3059,6 @@ if (showTokenModal) {
               </button>
             </div>
           </div>
-        </div>
-      )}
-
-      {/* Floating toolbar stabilo teks soal */}
-      {highlightToolbar && highlightToolbar.questionId === currentQuestion?.id && (
-        <div
-          data-highlight-toolbar
-          className="fixed z-[140] flex items-center gap-1 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-1.5 py-1 shadow-xl"
-          style={{
-            left: Math.min(
-              Math.max(highlightToolbar.x, 120),
-              (typeof window !== 'undefined' ? window.innerWidth - 120 : highlightToolbar.x)
-            ),
-            top: Math.max(56, highlightToolbar.y - 8),
-            transform: 'translate(-50%, -100%)',
-          }}
-          onMouseDown={(event) => event.preventDefault()}
-        >
-          <button
-            type="button"
-            onClick={() => applyTextHighlight('yellow')}
-            className="inline-flex items-center gap-1 rounded-lg px-2 py-1.5 text-[10px] font-extrabold text-amber-700 dark:text-amber-300 hover:bg-amber-50 dark:hover:bg-amber-950/40"
-          >
-            <span className="h-2.5 w-2.5 rounded-sm bg-amber-400" /> Kuning
-          </button>
-          <button
-            type="button"
-            onClick={() => applyTextHighlight('green')}
-            className="inline-flex items-center gap-1 rounded-lg px-2 py-1.5 text-[10px] font-extrabold text-emerald-700 dark:text-emerald-300 hover:bg-emerald-50 dark:hover:bg-emerald-950/40"
-          >
-            <span className="h-2.5 w-2.5 rounded-sm bg-emerald-400" /> Hijau
-          </button>
-          <button
-            type="button"
-            onClick={removeTextHighlight}
-            className="inline-flex items-center gap-1 rounded-lg px-2 py-1.5 text-[10px] font-extrabold text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800"
-          >
-            Hapus
-          </button>
-          <button
-            type="button"
-            onClick={() => setHighlightToolbar(null)}
-            aria-label="Tutup toolbar stabilo"
-            className="grid h-7 w-7 place-items-center rounded-lg text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 hover:text-slate-700 dark:hover:text-slate-200"
-          >
-            ×
-          </button>
         </div>
       )}
 

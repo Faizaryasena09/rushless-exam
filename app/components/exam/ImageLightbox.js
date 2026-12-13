@@ -381,7 +381,7 @@ export default function ImageLightbox({ image, onClose, theme }) {
             role="dialog"
             aria-modal="true"
             aria-label={`Pratinjau gambar: ${alt}`}
-            className={`fixed inset-0 z-[150] flex flex-col ${styles.overlay} backdrop-blur-md animate-in fade-in duration-200`}
+            className={`fixed inset-0 z-[150] flex flex-col ${styles.overlay} animate-in fade-in duration-200`}
         >
             <div className="pointer-events-none absolute inset-x-0 top-0 h-1 bg-gradient-to-r from-indigo-500 via-sky-400 to-emerald-400" aria-hidden="true" />
             <div
@@ -428,7 +428,7 @@ export default function ImageLightbox({ image, onClose, theme }) {
                 className={`relative z-10 flex min-h-0 flex-1 touch-none select-none items-center justify-center overflow-hidden overscroll-contain px-2 pt-16 pb-20 sm:px-8 sm:pt-20 sm:pb-24 ${scale > 1 ? (isInteracting ? 'cursor-grabbing' : 'cursor-grab') : 'cursor-zoom-in'}`}
             >
                 {loadError ? (
-                    <div className={`max-w-sm rounded-2xl border px-5 py-4 text-center shadow-2xl backdrop-blur ${styles.errorBox}`}>
+                    <div className={`max-w-sm rounded-2xl border px-5 py-4 text-center shadow-sm ${styles.errorBox}`}>
                         <div className={`mx-auto mb-2 grid h-10 w-10 place-items-center rounded-xl ${styles.errorIcon}`}>
                             <svg className="h-5 w-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="2">
                                 <path strokeLinecap="round" strokeLinejoin="round" d="M12 9v4m0 4h.01M10.29 3.86L1.82 18a2 2 0 001.71 3h16.94a2 2 0 001.71-3L13.71 3.86a2 2 0 00-3.42 0z" />
@@ -450,7 +450,7 @@ export default function ImageLightbox({ image, onClose, theme }) {
                                 setIsLoaded(true);
                                 setPosition(prev => clampPosition(prev, scale));
                             }}
-                            className={`max-h-full max-w-full rounded-xl object-contain shadow-2xl ring-1 will-change-transform ${styles.imageShadow} ${styles.imageRing} ${isLoaded ? 'opacity-100' : 'opacity-0'}`}
+                            className={`max-h-full max-w-full rounded-xl object-contain shadow-sm ring-1 will-change-transform ${styles.imageShadow} ${styles.imageRing} ${isLoaded ? 'opacity-100' : 'opacity-0'}`}
                             style={{
                                 transform: `translate3d(${position.x}px, ${position.y}px, 0) scale(${scale})`,
                                 transition: isInteracting ? 'none' : 'transform 120ms ease-out, opacity 220ms ease-out',
@@ -458,7 +458,7 @@ export default function ImageLightbox({ image, onClose, theme }) {
                         />
                         {!isLoaded && (
                             <div className="pointer-events-none absolute inset-0 grid place-items-center">
-                                <div className={`flex flex-col items-center gap-2 rounded-2xl border px-4 py-3 backdrop-blur ${styles.spinnerWrap}`}>
+                                <div className={`flex flex-col items-center gap-2 rounded-2xl border px-4 py-3 ${styles.spinnerWrap}`}>
                                     <span className={`h-6 w-6 animate-spin rounded-full border-2 ${styles.spinnerTrack} ${styles.spinnerHead}`} />
                                     <span className={`text-[11px] font-semibold ${styles.spinnerText}`}>Memuat gambar...</span>
                                 </div>

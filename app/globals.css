@@ -25,6 +25,36 @@ body {
   transition: background-color 0.3s ease, color 0.3s ease;
 }
 
+/*
+ * Gambar di editor Jodit dan konten soal/opsi harus tetap inline.
+ * Tailwind Preflight membuat <img> menjadi display:block, sehingga teks
+ * setelah gambar selalu dipaksa turun baris. Dengan inline-block, kursor
+ * bisa langsung diketik di samping gambar dalam satu baris.
+ */
+.jodit-wysiwyg img,
+.jodit-wysiwyg .jodit-image,
+.custom-content-wrapper img,
+.custom-content-wrapper .jodit-image,
+.prose img {
+  display: inline-block !important;
+  vertical-align: middle;
+  max-width: 100%;
+  margin: 0.15rem 0.25rem;
+}
+
+/* Jangan paksa width/height jika guru mengatur atribut di Jodit Editor. */
+.jodit-wysiwyg img:not([width]),
+.custom-content-wrapper img:not([width]),
+.prose img:not([width]) {
+  width: auto;
+}
+
+.jodit-wysiwyg img:not([height]),
+.custom-content-wrapper img:not([height]),
+.prose img:not([height]) {
+  height: auto;
+}
+
 /* ---------- Login page animations ---------- */
 @keyframes rl-fade-up {
   from {
