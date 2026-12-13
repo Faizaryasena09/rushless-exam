@@ -3,7 +3,7 @@ import { getIronSession } from 'iron-session';
 import { cookies } from 'next/headers';
 import { sessionOptions } from '@/app/lib/session';
 import { validateUserSession } from '@/app/lib/auth';
-import { query } from '@/app/lib/db';
+import { query, ensureAdministrasiSchema } from '@/app/lib/db';
 
 async function getSession() {
   const cookieStore = await cookies();
@@ -19,6 +19,17 @@ async function requireManager() {
     return { error: NextResponse.json({ message: 'Forbidden' }, { status: 403 }) };
   }
   return { session };
+}
+
+function safeParseLayout(value) {
+  if (!value) return null;
+  if (typeof value === 'object') return value;
+  try {
+    const parsed = JSON.parse(String(value));
+    return parsed && typeof parsed === 'object' && Array.isArray(parsed.seats) ? parsed : null;
+  } catch {
+    return null;
+  }
 }
 
 function normalizeRoom(body) {
@@ -37,6 +48,8 @@ export async function GET() {
   if (auth.error) return auth.error;
 
   try {
+    await ensureAdministrasiSchema();
+
     const [rooms, classes] = await Promise.all([
       query({
         query: `
@@ -50,11 +63,17 @@ export async function GET() {
     ]);
 
     return NextResponse.json({
-      rooms: rooms.map((room) => ({
-        ...room,
-        capacity: Number(room.capacity) || 0,
-        memberCount: Number(room.member_count) || 0,
-      })),
+      rooms: rooms.map((room) => {
+        const { seating_layout: rawLayout, ...rest } = room;
+        const seatingLayout = safeParseLayout(rawLayout);
+        return {
+          ...rest,
+          capacity: Number(room.capacity) || 0,
+          memberCount: Number(room.member_count) || 0,
+          seatingLayout,
+          hasLayout: Boolean(seatingLayout),
+        };
+      }),
       classes,
     });
   } catch (error) {

@@ -741,6 +741,7 @@ const SCHEMA_TABLES = [
       wave_name VARCHAR(255) NULL DEFAULT NULL,
       capacity INT NOT NULL DEFAULT 30,
       notes TEXT NULL,
+      seating_layout LONGTEXT NULL,
       created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
       updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
       INDEX idx_exam_rooms_wave (wave_name)
@@ -840,6 +841,7 @@ const SCHEMA_COLUMNS = [
   ['rhs_license', 'license_last_seen_ts', 'BIGINT NULL'],
   ['rhs_exam_logs', 'fallback_id', 'VARCHAR(100) NULL'],
 
+  ['rhs_exam_rooms', 'seating_layout', 'LONGTEXT NULL'],
   ['rhs_exam_minutes', 'exam_date', 'VARCHAR(255) NULL DEFAULT NULL'],
   ['rhs_exam_minutes', 'exam_time', 'VARCHAR(255) NULL DEFAULT NULL'],
   ['rhs_exam_minutes', 'subject_name', 'VARCHAR(255) NULL DEFAULT NULL'],
@@ -1512,6 +1514,10 @@ export async function ensureAdministrasiSchema() {
         await addColumnIfMissing(query, 'rhs_exam_minutes', 'session_name', 'VARCHAR(255) NULL DEFAULT NULL');
         await addColumnIfMissing(query, 'rhs_exam_minutes', 'letter_number', 'VARCHAR(255) NULL DEFAULT NULL');
         await addColumnIfMissing(query, 'rhs_exam_minutes', 'version', 'INT NOT NULL DEFAULT 1');
+
+        // Denah tempat duduk ruang ujian. LONGTEXT agar layout JSON kompleks
+        // (kursi, posisi meja guru, pengaturan cetak) aman tersimpan.
+        await addColumnIfMissing(query, 'rhs_exam_rooms', 'seating_layout', 'LONGTEXT NULL');
 
         await queryRaw({
           query: `CREATE TABLE IF NOT EXISTS rhs_exam_minutes_operators (
