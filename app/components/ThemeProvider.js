@@ -12,13 +12,13 @@ export function ThemeProvider({ children }) {
     const [mounted, setMounted] = useState(false);
 
     useEffect(() => {
-        const stored = localStorage.getItem('theme');
-        if (stored === 'dark' || stored === 'light') {
-            setTheme(stored);
-        } else {
-            setTheme('light');
-        }
-        setMounted(true);
+        // Jadwalkan setelah paint agar tidak memicu cascading render sinkron.
+        const timer = setTimeout(() => {
+            const stored = localStorage.getItem('theme');
+            setTheme(stored === 'dark' || stored === 'light' ? stored : 'light');
+            setMounted(true);
+        }, 0);
+        return () => clearTimeout(timer);
     }, []);
 
     useEffect(() => {

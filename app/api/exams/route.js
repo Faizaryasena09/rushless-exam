@@ -3,20 +3,22 @@ import { query, transaction, ensureExamToolkitSchema } from '@/app/lib/db';
 import { getIronSession } from 'iron-session';
 import { cookies } from 'next/headers';
 import { sessionOptions } from '@/app/lib/session';
-import { validateUserSession } from '@/app/lib/auth';
+import { validateUserSessionFast } from '@/app/lib/auth';
 import redis, { isRedisReady } from '@/app/lib/redis';
 import { invalidateExamCache, getExamsList } from '@/app/lib/exams';
 import { ensureDeletedExamArchiveTable, archiveExamBeforeDelete } from '@/app/lib/exam-archive';
 import { ensureArchiveTable } from '@/app/lib/temp-archive';
-import { logFromRequest } from '@/app/lib/logger';
+import { logFromRequest, flushExamLogs } from '@/app/lib/logger';
 import { assertActiveLicense } from '@/app/lib/license-guard';
+import { clearExamAnswerBuffers } from '@/app/lib/exam-buffer';
+import { clearExamPresence } from '@/app/lib/presence';
 
 async function GET() {
   // Check for active session to protect the route
   const cookieStore = await cookies();
   const session = await getIronSession(cookieStore, sessionOptions);
 
-  if (!session.user || !await validateUserSession(session)) {
+  if (!session.user || !await validateUserSessionFast(session)) {
     return NextResponse.json({ message: 'Unauthorized or Session Expired' }, { status: 401 });
   }
 
@@ -207,7 +209,17 @@ async function DELETE(request) {
     await ensureDeletedExamArchiveTable();
     await ensureArchiveTable();
 
+    // Attempt dipakai untuk membersihkan buffer Redis (exam:ans:<attemptId>)
+    // sebelum baris attempt ikut terhapus via cascade.
+    const attemptRows = await query({
+      query: 'SELECT id, user_id FROM rhs_exam_attempts WHERE exam_id = ?',
+      values: [id],
+    }).catch(() => []);
+
     // 1. Arsipkan ujian + soal + attempt + nilai sebelum dihapus agar bisa di-restore
+    // Flush log ujian yang masih di antrean Redis agar ikut terhapus bersama
+    // ujian (mencegah log yatim setelah cascade).
+    await flushExamLogs().catch(() => {});
     let archivedSnap = null;
     await transaction(async (txQuery) => {
       archivedSnap = await archiveExamBeforeDelete(txQuery, id, session.user.username);
@@ -216,6 +228,8 @@ async function DELETE(request) {
 
     // 2. Invalidate caches (gambar soal tetap dipertahankan di disk selama masa retensi arsip)
     await invalidateExamCache(id);
+    await clearExamAnswerBuffers(id, attemptRows);
+    await clearExamPresence(id);
 
     logFromRequest(request, session, 'EXAM_DELETE', 'warn', {
       examId: id,

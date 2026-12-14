@@ -7,6 +7,34 @@ import { subscribe, unsubscribe } from '@/app/lib/redis-pubsub';
 import redis, { isRedisReady } from '@/app/lib/redis';
 import '@/app/lib/auto-submit-scheduler'; // ensure background auto-submit scanner runs
 
+// Cache snapshot singkat (1.5 detik) dibagi antar koneksi SSE di worker yang
+// sama. Dengan begini 5 admin yang membuka Control Panel tidak menembak query
+// 1.000 siswa berkali-kali pada detik yang sama.
+const CONTROL_SNAPSHOT_TTL_MS = 1500;
+
+function snapshotCache() {
+    if (!globalThis.__rushlessControlSnapshotCache) {
+        globalThis.__rushlessControlSnapshotCache = new Map();
+    }
+    return globalThis.__rushlessControlSnapshotCache;
+}
+
+function readSnapshot(key) {
+    const entry = snapshotCache().get(key);
+    if (!entry) return null;
+    if (Date.now() >= entry.expiresAt) {
+        snapshotCache().delete(key);
+        return null;
+    }
+    return entry.payload;
+}
+
+function writeSnapshot(key, payload) {
+    const cache = snapshotCache();
+    if (cache.size > 20) cache.clear();
+    cache.set(key, { payload, expiresAt: Date.now() + CONTROL_SNAPSHOT_TTL_MS });
+}
+
 /**
  * Kumpulkan jawaban sementara (belum dikumpulkan) untuk semua siswa yang sedang
  * mengerjakan ujian.
@@ -46,9 +74,17 @@ async function collectLiveAnswers(processedStudents, redisActive) {
     if (redisActive) {
         await Promise.all(active.map(async s => {
             try {
-                const hash = await redis.hgetall(`temp:ans:${s.id}:${s.exam_id}`);
+                const [hash, bufferedHash] = await Promise.all([
+                    redis.hgetall(`temp:ans:${s.id}:${s.exam_id}`),
+                    redis.hgetall(`exam:ans:${s.attempt_id}`),
+                ]);
                 const bucket = byPair.get(`${s.id}:${s.exam_id}`);
                 Object.entries(hash || {}).forEach(([qid, value]) => {
+                    if (value !== '' && value !== null && value !== undefined) bucket[qid] = value;
+                });
+                // Buffer autosave terbaru (exam:ans:<attemptId>) menang.
+                Object.entries(bufferedHash || {}).forEach(([qid, value]) => {
+                    if (qid.startsWith('__')) return;
                     if (value !== '' && value !== null && value !== undefined) bucket[qid] = value;
                 });
             } catch (err) {
@@ -135,6 +171,13 @@ export async function GET(request) {
                         }
                     } else {
                         autoSubmitExpiredAttempts().catch(() => {});
+                    }
+
+                    const snapshotKey = `control:${isTeacher ? `teacher:${userId}` : 'admin'}:${wantsAnswers ? 'answers' : 'basic'}`;
+                    const cachedSnapshot = readSnapshot(snapshotKey);
+                    if (cachedSnapshot) {
+                        safeEnqueue(`data: ${JSON.stringify(cachedSnapshot)}\n\n`);
+                        return;
                     }
 
                     const classFilter = isTeacher
@@ -250,6 +293,7 @@ export async function GET(request) {
                         payload.answers = await collectLiveAnswers(processedStudents, redisActive);
                     }
 
+                    writeSnapshot(snapshotKey, payload);
                     safeEnqueue(`data: ${JSON.stringify(payload)}\n\n`);
                 } catch (err) {
                     console.error('Control SSE error:', err);

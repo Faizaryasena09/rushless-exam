@@ -8,6 +8,72 @@ import { validateUserSession } from './auth';
 import { publish } from './redis-pubsub';
 import { wallClockToEpochMs, DEFAULT_TIMEZONE } from './timezone';
 
+// Cache daftar ujian & soal di dua lapis:
+//   L1: memory proses (instan, tetap jalan walau Redis mati)
+//   L2: Redis (dibagi antar-worker PM2)
+// TTL 60 detik: 1.000 siswa yang mulai ujian bersamaan hanya memicu satu
+// query soal per examId, bukan 1.000 SELECT identik ke MariaDB.
+const EXAM_CACHE_TTL_MS = (() => {
+    const parsed = Number.parseInt(process.env.EXAM_CACHE_TTL_MS, 10);
+    return Number.isFinite(parsed) && parsed > 0 ? parsed : 60 * 1000;
+})();
+const EXAM_CACHE_TTL_SECONDS = Math.max(1, Math.round(EXAM_CACHE_TTL_MS / 1000));
+const EXAM_MEMORY_CACHE_KEY = '__rushlessExamMemoryCache';
+const EXAM_CACHE_LISTENER_KEY = '__rushlessExamCacheListener';
+
+function examMemoryCache() {
+    if (!globalThis[EXAM_MEMORY_CACHE_KEY]) {
+        globalThis[EXAM_MEMORY_CACHE_KEY] = new Map();
+    }
+    bindExamCacheInvalidation();
+    return globalThis[EXAM_MEMORY_CACHE_KEY];
+}
+
+// PM2 cluster: worker yang mengubah soal hanya membersihkan cache memory-nya
+// sendiri. Event `exam_change` (dipublikasikan di invalidateExamCache) dipakai
+// untuk membersihkan L1 di semua worker supaya tidak ada soal basi 5 menit.
+function bindExamCacheInvalidation() {
+    if (globalThis[EXAM_CACHE_LISTENER_KEY]) return;
+    try {
+        subscribe('exam_change', (payload) => {
+            clearMemoryExamCache(payload?.examId || null);
+        });
+        globalThis[EXAM_CACHE_LISTENER_KEY] = true;
+    } catch (error) {
+        console.error('[ExamCache] Failed to subscribe invalidation:', error);
+    }
+}
+
+function readMemoryExamCache(key) {
+    const cache = examMemoryCache();
+    const entry = cache.get(key);
+    if (!entry) return null;
+    if (Date.now() >= entry.expiresAt) {
+        cache.delete(key);
+        return null;
+    }
+    return entry.value;
+}
+
+function writeMemoryExamCache(key, value, ttlMs = EXAM_CACHE_TTL_MS) {
+    examMemoryCache().set(key, { value, expiresAt: Date.now() + ttlMs });
+}
+
+function clearMemoryExamCache(examId) {
+    const cache = examMemoryCache();
+    if (!examId) {
+        cache.clear();
+        return;
+    }
+    cache.delete('exams:published:list');
+    for (const key of cache.keys()) {
+        if (key.endsWith(`:${examId}`) || key.startsWith('exams:list:')) {
+            cache.delete(key);
+        }
+    }
+}
+
+
 /**
  * Recalculates all scores for a given exam.
  * Useful when questions are updated, deleted, or points are changed.
@@ -136,11 +202,20 @@ export async function distributeExamPoints(examId) {
  * Fetches the complete exam settings object (standardized for Redis and DB)
  */
 export async function getExamSettings(examId, forceFresh = false) {
-    const cacheKey = `exam:settings-full:${examId}`;
+    const cacheKey = `exam:config:${examId}`;
+
+    if (!forceFresh) {
+        const memoryCached = readMemoryExamCache(cacheKey);
+        if (memoryCached) return memoryCached;
+    }
 
     if (!forceFresh && isRedisReady()) {
         const cached = await redis.get(cacheKey).catch(() => null);
-        if (cached) return JSON.parse(cached);
+        if (cached) {
+            const parsed = JSON.parse(cached);
+            writeMemoryExamCache(cacheKey, parsed);
+            return parsed;
+        }
     }
 
     const toolkitReady = await ensureExamToolkitSchema();
@@ -215,8 +290,9 @@ export async function getExamSettings(examId, forceFresh = false) {
     };
 
     if (isRedisReady()) {
-        await redis.set(cacheKey, JSON.stringify(examData), 'EX', 3600).catch(() => { });
+        await redis.set(cacheKey, JSON.stringify(examData), 'EX', EXAM_CACHE_TTL_SECONDS).catch(() => { });
     }
+    writeMemoryExamCache(cacheKey, examData);
 
     return examData;
 }
@@ -227,12 +303,21 @@ export async function getExamSettings(examId, forceFresh = false) {
 export async function getExamQuestions(examId, forceFresh = false) {
     // Versi key: naikkan kalau bentuk data soal berubah (mis. kolom matrix_items
     // ditambah), supaya entry lama yang tidak punya field itu langsung dianggap
-    // basi — bukan menunggu TTL 1 jam sambil menyodorkan soal kosong.
-    const cacheKey = `exam:data:v2:${examId}`;
+    // basi — bukan menunggu TTL sambil menyodorkan soal kosong.
+    const cacheKey = `exam:questions:${examId}`;
+
+    if (!forceFresh) {
+        const memoryCached = readMemoryExamCache(cacheKey);
+        if (memoryCached) return memoryCached;
+    }
 
     if (!forceFresh && isRedisReady()) {
         const cached = await redis.get(cacheKey).catch(() => null);
-        if (cached) return JSON.parse(cached);
+        if (cached) {
+            const parsed = JSON.parse(cached);
+            writeMemoryExamCache(cacheKey, parsed);
+            return parsed;
+        }
     }
 
     // 1. Fetch minimal settings needed for questions view
@@ -259,27 +344,82 @@ export async function getExamQuestions(examId, forceFresh = false) {
         questions
     };
 
+    writeMemoryExamCache(cacheKey, examData);
     if (isRedisReady()) {
-        await redis.set(cacheKey, JSON.stringify(examData), 'EX', 3600).catch(() => { });
+        await redis.set(cacheKey, JSON.stringify(examData), 'EX', EXAM_CACHE_TTL_SECONDS).catch(() => { });
     }
 
     return examData;
 }
 
 /**
+ * Versi soal untuk siswa: tanpa kunci jawaban (`correct_option`) dan tanpa
+ * `scoring_metadata` (berisi kata kunci esai). Hasil sanitasi di-cache dengan
+ * TTL yang sama, jadi ribuan siswa yang membuka soal bersamaan tetap hanya
+ * memicu satu query.
+ */
+export async function getStudentExamQuestions(examId, forceFresh = false) {
+    const cacheKey = `exam:questions:student:${examId}`;
+
+    if (!forceFresh) {
+        const memoryCached = readMemoryExamCache(cacheKey);
+        if (memoryCached) return memoryCached;
+    }
+
+    if (!forceFresh && isRedisReady()) {
+        const cached = await redis.get(cacheKey).catch(() => null);
+        if (cached) {
+            const parsed = JSON.parse(cached);
+            writeMemoryExamCache(cacheKey, parsed);
+            return parsed;
+        }
+    }
+
+    const examData = await getExamQuestions(examId, forceFresh);
+    if (!examData) return null;
+
+    const studentData = {
+        settings: examData.settings,
+        questions: examData.questions.map((question) => {
+            const safeQuestion = { ...question };
+            delete safeQuestion.correct_option;
+            delete safeQuestion.scoring_metadata;
+            return safeQuestion;
+        }),
+    };
+
+    writeMemoryExamCache(cacheKey, studentData);
+    if (isRedisReady()) {
+        await redis.set(cacheKey, JSON.stringify(studentData), 'EX', EXAM_CACHE_TTL_SECONDS).catch(() => { });
+    }
+
+    return studentData;
+}
+
+/**
  * Invalidates all related Redis caches for an exam
  */
 export async function invalidateExamCache(examId) {
+    // L1 in-process harus selalu dibersihkan — termasuk saat Redis mati —
+    // supaya perubahan soal tidak tertahan cache memory 60 detik.
+    clearMemoryExamCache(examId);
+
     if (!isRedisReady()) return;
 
     try {
         const pipeline = redis.pipeline();
-        // Clear specific exam data
+        // Clear specific exam data. Key lama ikut dihapus supaya tidak ada
+        // entry yatim saat rolling deploy.
         if (examId) {
+            pipeline.del(`exam:config:${examId}`);
+            pipeline.del(`exam:detail:${examId}`);
+            pipeline.del(`exam:questions:${examId}`);
+            pipeline.del(`exam:questions:student:${examId}`);
             pipeline.del(`exam:settings-full:${examId}`);
-            // Hapus v1 (lama) dan v2 (sekarang) supaya tidak ada entry yatim.
             pipeline.del(`exam:data:${examId}`);
             pipeline.del(`exam:data:v2:${examId}`);
+            pipeline.del(`exam:student:v1:${examId}`);
+            pipeline.del('exams:published:list');
         }
 
         // 1. Get all tracked list keys from the Set
@@ -301,6 +441,202 @@ export async function invalidateExamCache(examId) {
     }
 }
 
+const PUBLISHED_LIST_KEY = 'exams:published:list';
+const PUBLISHED_LIST_TTL_SECONDS = 10;
+const PUBLISHED_LIST_TTL_MS = PUBLISHED_LIST_TTL_SECONDS * 1000;
+
+/**
+ * Daftar ujian published untuk siswa (semua kelas) di-cache L1+L2 selama
+ * 10 detik. Relasi kelas diambil sebagai class_ids agar satu cache global
+ * bisa dipakai semua kelas tanpa JOIN berulang per siswa.
+ */
+async function getPublishedExamsCached(forceFresh = false) {
+    if (!forceFresh) {
+        const memoryCached = readMemoryExamCache(PUBLISHED_LIST_KEY);
+        if (memoryCached) return memoryCached;
+    }
+
+    if (!forceFresh && isRedisReady()) {
+        const cached = await redis.get(PUBLISHED_LIST_KEY).catch(() => null);
+        if (cached) {
+            const parsed = JSON.parse(cached);
+            writeMemoryExamCache(PUBLISHED_LIST_KEY, parsed, PUBLISHED_LIST_TTL_MS);
+            return parsed;
+        }
+    }
+
+    const rows = await query({
+        query: `
+            SELECT e.*,
+                e.is_hidden as exam_is_hidden,
+                s.require_safe_browser,
+                s.require_seb,
+                s.require_geschool,
+                s.seb_config_key,
+                s.start_time,
+                s.end_time,
+                s.show_result,
+                s.show_analysis,
+                c.name as category_name,
+                c.is_hidden as category_is_hidden,
+                s_subj.name as subject_name,
+                (
+                    SELECT GROUP_CONCAT(DISTINCT ec.class_id)
+                    FROM rhs_exam_classes ec
+                    WHERE ec.exam_id = e.id
+                ) as class_ids
+            FROM rhs_exams e
+            LEFT JOIN rhs_exam_settings s ON e.id = s.exam_id
+            LEFT JOIN rhs_exam_categories c ON e.category_id = c.id
+            LEFT JOIN rhs_subjects s_subj ON e.subject_id = s_subj.id
+            WHERE e.is_hidden = FALSE
+                AND COALESCE(e.is_archived, FALSE) = FALSE
+                AND (c.id IS NULL OR (c.is_hidden = FALSE AND c.is_admin_hidden = FALSE))
+            ORDER BY e.created_at DESC
+        `,
+    });
+
+    const published = rows.map((row) => ({
+        ...row,
+        class_ids: String(row.class_ids || '')
+            .split(',')
+            .map((value) => Number.parseInt(value, 10))
+            .filter((value) => Number.isInteger(value) && value > 0),
+    }));
+
+    writeMemoryExamCache(PUBLISHED_LIST_KEY, published, PUBLISHED_LIST_TTL_MS);
+    if (isRedisReady()) {
+        await redis
+            .set(PUBLISHED_LIST_KEY, JSON.stringify(published), 'EX', PUBLISHED_LIST_TTL_SECONDS)
+            .catch(() => {});
+    }
+    return published;
+}
+
+/**
+ * Ambil status attempt siswa dari Redis lebih dulu:
+ *   exam:active-attempt:<userId>:<examId> -> attempt in_progress
+ *   exam:submitted:<userId>:<examId>      -> JSON hasil submit terakhir
+ * Hanya exam yang tidak punya penanda Redis yang fallback ke MariaDB.
+ */
+async function getStudentAttemptInfo(userId, exams) {
+    const redisInfo = new Map();
+
+    if (isRedisReady() && exams.length > 0) {
+        try {
+            const keys = [];
+            for (const exam of exams) {
+                keys.push(`exam:active-attempt:${userId}:${exam.id}`);
+                keys.push(`exam:submitted:${userId}:${exam.id}`);
+                keys.push(`exam:attempt-meta:${userId}:${exam.id}`);
+            }
+            const values = await redis.mget(...keys);
+            exams.forEach((exam, index) => {
+                const activeId = values?.[index * 3];
+                const submittedRaw = values?.[index * 3 + 1];
+                const metaRaw = values?.[index * 3 + 2];
+                if (!activeId && !submittedRaw) return;
+
+                const info = {
+                    count: 0,
+                    hasInProgress: Boolean(activeId),
+                    latestAttemptId: activeId ? Number(activeId) : null,
+                    latestScore: null,
+                    latestStatus: activeId ? 'in_progress' : null,
+                    latestStartTs: null,
+                };
+
+                if (metaRaw) {
+                    try {
+                        const meta = JSON.parse(metaRaw);
+                        info.latestStartTs = Number(meta.start_time_ts) || null;
+                    } catch {
+                        // abaikan metadata rusak
+                    }
+                }
+
+                if (submittedRaw) {
+                    try {
+                        const submitted = JSON.parse(submittedRaw);
+                        info.count += Number(submitted.count) || 1;
+                        info.latestScore = submitted.score ?? null;
+                        if (!activeId) {
+                            info.latestAttemptId = submitted.attemptId ?? null;
+                            info.latestStatus = submitted.status || 'completed';
+                        }
+                    } catch {
+                        // Format lama/rusak: biarkan fallback DB.
+                        return;
+                    }
+                }
+                if (activeId) info.count += 1;
+                redisInfo.set(exam.id, info);
+            });
+        } catch {
+            // Redis error: semua exam fallback ke DB.
+        }
+    }
+
+    const unresolvedIds = exams
+        .filter((exam) => !redisInfo.has(exam.id))
+        .map((exam) => exam.id);
+
+    if (unresolvedIds.length > 0) {
+        const placeholders = unresolvedIds.map(() => '?').join(',');
+        const allUserAttempts = await query({
+            query: `
+                SELECT id as attempt_id, exam_id, status, score,
+                       UNIX_TIMESTAMP(start_time) as start_time_ts
+                FROM rhs_exam_attempts
+                WHERE user_id = ? AND exam_id IN (${placeholders})
+                ORDER BY start_time DESC, id DESC
+            `,
+            values: [userId, ...unresolvedIds],
+        });
+
+        for (const attempt of allUserAttempts) {
+            let info = redisInfo.get(attempt.exam_id);
+            if (!info) {
+                info = {
+                    count: 0,
+                    hasInProgress: false,
+                    latestAttemptId: attempt.attempt_id,
+                    latestScore: attempt.score,
+                    latestStatus: attempt.status,
+                    latestStartTs: Number(attempt.start_time_ts) || null,
+                };
+                redisInfo.set(attempt.exam_id, info);
+            }
+            info.count += 1;
+            if (attempt.status === 'in_progress') info.hasInProgress = true;
+        }
+    }
+
+    const now_ts = Math.floor(Date.now() / 1000);
+    for (const exam of exams) {
+        const info = redisInfo.get(exam.id);
+        let hasInProgress = info ? info.hasInProgress : false;
+
+        // Attempt async yang sudah melewati durasi tidak dianggap aktif.
+        if (hasInProgress && info?.latestStatus === 'in_progress') {
+            if (exam.timer_mode === 'async') {
+                const durationSeconds = (Number(exam.duration_minutes) || 0) * 60;
+                const latest = info.latestStartTs ? Number(info.latestStartTs) : null;
+                if (latest && now_ts > latest + durationSeconds) hasInProgress = false;
+            } else if (exam.end_time) {
+                const globalEndTime = Math.floor(wallClockToEpochMs(exam.end_time, DEFAULT_TIMEZONE) / 1000);
+                if (globalEndTime !== null && now_ts > globalEndTime) hasInProgress = false;
+            }
+        }
+
+        exam.user_attempts = info ? info.count : 0;
+        exam.has_in_progress = hasInProgress;
+        exam.latest_attempt_id = info ? info.latestAttemptId : null;
+        exam.latest_score = info ? info.latestScore : null;
+        exam.latest_attempt_status = info ? info.latestStatus : null;
+    }
+}
+
 /**
  * Fetches the list of exams based on user role and class
  */
@@ -311,15 +647,36 @@ export async function getExamsList(user, forceFresh = false) {
 
     const { id: userId, roleName: role, class_id: classId } = user;
     let exams;
-    const listCacheKey = role === 'student' ? `exams:list:class:${classId}` : `exams:list:${role}:${userId}`;
 
-    if (!forceFresh && isRedisReady()) {
+    if (role === 'student') {
+        // Satu cache global 10 detik untuk semua kelas; filter kelas dilakukan
+        // di memori (tanpa JOIN per siswa).
+        const published = await getPublishedExamsCached(forceFresh);
+        exams = published
+            .filter((exam) => exam.class_ids.includes(Number(classId)))
+            .map(({ class_ids, ...exam }) => exam);
+
+        await getStudentAttemptInfo(userId, exams);
+        return exams;
+    }
+
+    const listCacheKey = `exams:list:${role}:${userId}`;
+
+    if (!forceFresh) {
+        const memoryCached = readMemoryExamCache(listCacheKey);
+        if (memoryCached) exams = memoryCached;
+    }
+
+    if (!exams && !forceFresh && isRedisReady()) {
         const cached = await redis.get(listCacheKey).catch(() => null);
-        if (cached) exams = JSON.parse(cached);
+        if (cached) {
+            exams = JSON.parse(cached);
+            writeMemoryExamCache(listCacheKey, exams);
+        }
     }
 
     if (!exams) {
-        let examsQuery = `
+        const baseSelect = `
             SELECT e.*,
                 e.is_hidden as exam_is_hidden,
                 s.require_safe_browser,
@@ -338,93 +695,44 @@ export async function getExamsList(user, forceFresh = false) {
             LEFT JOIN rhs_exam_categories c ON e.category_id = c.id
             LEFT JOIN rhs_subjects s_subj ON e.subject_id = s_subj.id
         `;
-        let queryValues = [];
 
-        if (role === 'student') {
-            examsQuery += `
-                INNER JOIN rhs_exam_classes ec ON e.id = ec.exam_id
-                WHERE ec.class_id = ? AND e.is_hidden = FALSE 
-                AND COALESCE(e.is_archived, FALSE) = FALSE
-                AND (c.id IS NULL OR (c.is_hidden = FALSE AND c.is_admin_hidden = FALSE))
-            `;
-            queryValues.push(classId || -1);
-        } else if (role === 'teacher') {
-            examsQuery += `
+        let examsQuery;
+        let queryValues;
+
+        if (role === 'teacher') {
+            examsQuery = `${baseSelect}
                 WHERE EXISTS (
                     SELECT 1 FROM rhs_exam_classes ec
                     INNER JOIN rhs_teacher_classes tc ON ec.class_id = tc.class_id
                     WHERE ec.exam_id = e.id AND tc.teacher_id = ?
                 )
                 AND (
-                    e.subject_id IS NULL 
+                    e.subject_id IS NULL
                     OR EXISTS (
                         SELECT 1 FROM rhs_teacher_subjects ts
                         WHERE ts.subject_id = e.subject_id AND ts.teacher_id = ?
                     )
                 )
                 AND (c.id IS NULL OR c.is_admin_hidden = FALSE)
+                ORDER BY e.created_at DESC
             `;
-            queryValues.push(userId, userId);
+            queryValues = [userId, userId];
+        } else {
+            // Admin: semua ujian, hanya sembunyikan kategori yang admin-hidden.
+            examsQuery = `${baseSelect}
+                WHERE (c.id IS NULL OR c.is_admin_hidden = FALSE)
+                ORDER BY e.created_at DESC
+            `;
+            queryValues = [];
         }
 
-        examsQuery += ` ORDER BY e.created_at DESC`;
         exams = await query({ query: examsQuery, values: queryValues });
 
-        if (isRedisReady() && exams.length > 0) {
-            await Promise.all([
-                redis.set(listCacheKey, JSON.stringify(exams), 'EX', 300),
-                redis.sadd('exams:active_list_keys', listCacheKey)
-            ]).catch(() => { });
+        writeMemoryExamCache(listCacheKey, exams);
+        if (isRedisReady()) {
+            await redis.set(listCacheKey, JSON.stringify(exams), 'EX', EXAM_CACHE_TTL_SECONDS).catch(() => {});
+            await redis.sadd('exams:active_list_keys', listCacheKey).catch(() => {});
         }
-    }
-
-    if (role === 'student') {
-        const allUserAttempts = await query({
-            query: `SELECT id as attempt_id, exam_id, status, score, UNIX_TIMESTAMP(start_time) as start_time_ts FROM rhs_exam_attempts WHERE user_id = ? ORDER BY start_time DESC`,
-            values: [userId]
-        });
-
-        const now_ts = Math.floor(Date.now() / 1000);
-        const attemptsInfo = allUserAttempts.reduce((acc, attempt) => {
-            if (!acc[attempt.exam_id]) {
-                acc[attempt.exam_id] = { 
-                    count: 0, 
-                    hasInProgress: false, 
-                    latestAttemptId: attempt.attempt_id, 
-                    latestScore: attempt.score,
-                    latestStatus: attempt.status 
-                };
-            }
-            acc[attempt.exam_id].count++;
-
-            if (attempt.status === 'in_progress') {
-                const exam = exams.find(ex => ex.id === attempt.exam_id);
-                let isExpired = false;
-                if (exam) {
-                    if (exam.timer_mode === 'async') {
-                        const durationSeconds = (exam.duration_minutes || 0) * 60;
-                        if (now_ts > (attempt.start_time_ts + durationSeconds)) isExpired = true;
-                    } else if (exam.end_time) {
-                        // Kolom naive harus dibaca sebagai wall clock zona
-                        // aplikasi, bukan zona Node, supaya tidak beda 7 jam
-                        // dari gate API yang memakai UNIX_TIMESTAMP().
-                        const globalEndTime = Math.floor(wallClockToEpochMs(exam.end_time, DEFAULT_TIMEZONE) / 1000);
-                        if (globalEndTime !== null && now_ts > globalEndTime) isExpired = true;
-                    }
-                }
-                if (!isExpired) acc[attempt.exam_id].hasInProgress = true;
-            }
-            return acc;
-        }, {});
-
-        exams.forEach(exam => {
-            const info = attemptsInfo[exam.id];
-            exam.user_attempts = info ? info.count : 0;
-            exam.has_in_progress = info ? info.hasInProgress : false;
-            exam.latest_attempt_id = info ? info.latestAttemptId : null;
-            exam.latest_score = info ? info.latestScore : null;
-            exam.latest_attempt_status = info ? info.latestStatus : null;
-        });
     }
 
     return exams;

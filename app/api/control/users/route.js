@@ -117,18 +117,18 @@ export async function GET(request) {
     const redisStatus = {};
     if (redisReady && students.length > 0) {
         const ids = students.map(s => s.id);
-        const pipeline = redis.pipeline();
-        ids.forEach(id => pipeline.exists(`online:${id}`));
-        ids.forEach(id => pipeline.get(`last_activity:${id}`));
-        const results = await pipeline.exec().catch(() => null);
-        if (results) {
-            ids.forEach((id, i) => {
-                redisStatus[id] = {
-                    online: results[i * 2]?.[1] === 1,
-                    lastActivity: results[i * 2 + 1]?.[1] ? parseInt(results[i * 2 + 1][1]) : 0
-                };
-            });
-        }
+        const onlineKeys = ids.map(id => `online:${id}`);
+        const activityKeys = ids.map(id => `last_activity:${id}`);
+        const [onlineValues, activityValues] = await Promise.all([
+            redis.mget(...onlineKeys),
+            redis.mget(...activityKeys),
+        ]).catch(() => [[], []]);
+        ids.forEach((id, i) => {
+            redisStatus[id] = {
+                online: !!onlineValues?.[i],
+                lastActivity: activityValues?.[i] ? parseInt(activityValues[i]) : 0
+            };
+        });
     }
 
     const processedStudents = students.map(s => {

@@ -3,10 +3,10 @@ import { cookies } from 'next/headers';
 import { NextResponse } from 'next/server';
 import { query } from '@/app/lib/db';
 import { sessionOptions } from '@/app/lib/session';
-import bcrypt from 'bcryptjs';
 import crypto from 'crypto';
 import redis, { isRedisReady } from '@/app/lib/redis';
 import { logActivity, getClientIP, logSystemError } from '@/app/lib/logger';
+import { verifyAndUpgradePassword } from '@/app/lib/password';
 
 // Rate limit IP: maksimal 20 percobaan gagal per 5 menit.
 // Disimpan di Redis agar tidak menambah query DB pada setiap login.
@@ -41,13 +41,29 @@ async function recordIpFailure(ip, redisReady) {
   }
 }
 
+const BF_SETTINGS_TTL_SECONDS = 30;
+const BF_SETTINGS_MEMORY_KEY = '__rushlessBfSettingsCache';
+
 async function getBruteforceSettings() {
+  // L1 memori 30 detik: gelombang 1.000 login tidak perlu GET Redis/DB
+  // berulang hanya untuk setting bruteforce yang statis.
+  const now = Date.now();
+  const memory = globalThis[BF_SETTINGS_MEMORY_KEY];
+  if (memory && memory.expiresAt > now) return memory.value;
+
   const cacheKey = 'settings:bruteforce';
   
   if (isRedisReady()) {
     try {
       const cached = await redis.get(cacheKey);
-      if (cached) return JSON.parse(cached);
+      if (cached) {
+        const parsed = JSON.parse(cached);
+        globalThis[BF_SETTINGS_MEMORY_KEY] = {
+          value: parsed,
+          expiresAt: now + BF_SETTINGS_TTL_SECONDS * 1000,
+        };
+        return parsed;
+      }
     } catch {}
   }
 
@@ -64,12 +80,32 @@ async function getBruteforceSettings() {
       lockoutMinutes: s.bruteforce_lockout_minutes || 15,
     };
 
+    globalThis[BF_SETTINGS_MEMORY_KEY] = {
+      value: settings,
+      expiresAt: now + BF_SETTINGS_TTL_SECONDS * 1000,
+    };
+
     if (isRedisReady()) {
-      await redis.set(cacheKey, JSON.stringify(settings), 'EX', 3600).catch(() => {});
+      await redis.set(cacheKey, JSON.stringify(settings), 'EX', BF_SETTINGS_TTL_SECONDS).catch(() => {});
     }
     return settings;
   } catch {
     return { maxAttempts: 5, lockoutMinutes: 15 };
+  }
+}
+
+async function persistLoginState(userId, sessionId) {
+  try {
+    await query({
+      query: 'UPDATE rhs_users SET session_id = ?, last_activity = NOW(), last_login = NOW(), failed_login_attempts = 0, locked_until = NULL WHERE id = ?',
+      values: [sessionId, userId]
+    });
+  } catch (e) {
+    console.warn('last_login column unavailable, retrying without it:', e.message);
+    await query({
+      query: 'UPDATE rhs_users SET session_id = ?, last_activity = NOW(), failed_login_attempts = 0, locked_until = NULL WHERE id = ?',
+      values: [sessionId, userId]
+    });
   }
 }
 
@@ -143,8 +179,36 @@ export async function POST(request) {
       }, { status: 429 });
     }
 
-    // 5. Password verify
-    const isPasswordValid = await bcrypt.compare(password, user.password);
+    // 5. Password verify + transparent progressive re-hash.
+    // Cache verifikasi 30 detik (SHA-256 user+hash+raw) agar retry/klik ganda
+    // tidak menjalankan bcrypt berulang saat gelombang login.
+    const loginDigest = crypto
+      .createHash('sha256')
+      .update(`${user.id}:${user.password}:${String(password)}`)
+      .digest('hex');
+    const fastLoginKey = `login:fast:${user.id}:${loginDigest}`;
+
+    let isPasswordValid = false;
+    if (redisReady) {
+      const fastHit = await redis.get(fastLoginKey).catch(() => null);
+      if (fastHit === '1') isPasswordValid = true;
+    }
+
+    if (!isPasswordValid) {
+      isPasswordValid = await verifyAndUpgradePassword({
+        userId: user.id,
+        role: user.role,
+        plainPassword: password,
+        storedHash: user.password,
+        updateHashFn: (newHash) => query({
+          query: 'UPDATE rhs_users SET password = ? WHERE id = ?',
+          values: [newHash, user.id],
+        }),
+      });
+      if (isPasswordValid && redisReady) {
+        redis.set(fastLoginKey, '1', 'EX', 30).catch(() => {});
+      }
+    }
 
     if (!isPasswordValid) {
       const ipFailures = await recordIpFailure(ip, redisReady);
@@ -223,31 +287,41 @@ export async function POST(request) {
     const sessionId = crypto.randomUUID();
     const redisSessionKey = `session:${user.id}`;
 
-    // Update MySQL (Critical: session_id must match for persistence)
-    // Non-critical updates like last_activity can be handled here too
-    // last_login hanya tersedia setelah migrasi /api/setup, jadi ada fallback
-    try {
-      await query({
-        query: 'UPDATE rhs_users SET session_id = ?, last_activity = NOW(), last_login = NOW(), failed_login_attempts = 0, locked_until = NULL WHERE id = ?',
-        values: [sessionId, user.id]
-      });
-    } catch (e) {
-      console.warn('last_login column unavailable, retrying without it:', e.message);
-      await query({
-        query: 'UPDATE rhs_users SET session_id = ?, last_activity = NOW(), failed_login_attempts = 0, locked_until = NULL WHERE id = ?',
-        values: [sessionId, user.id]
-      });
+    // Redis adalah sumber kebenaran session saat sehat: simpan session di
+    // Redis lebih dulu, lalu DB (last_login/last_activity) diperbarui
+    // fire-and-forget agar respons login tidak menunggu I/O non-kritis.
+    // Jika Redis tidak siap, DB HARUS selesai agar login tetap persisten.
+    let sessionCached = false;
+    if (redisReady) {
+      sessionCached = await redis
+        .set(redisSessionKey, sessionId, 'EX', 3600)
+        .then(() => true)
+        .catch(() => false);
+
+      if (sessionCached) {
+        Promise.all([
+          redis.del(`bf:att:${normalizedUsername}`),
+          redis.del(redisBfKey),
+          redis.del(`user:locked:${user.id}`),
+          redis.del(`user:lastlockcheck:${user.id}`)
+        ]).catch(() => {});
+        persistLoginState(user.id, sessionId).catch((err) => {
+          console.warn('[Login] Gagal update state non-kritis:', err?.message || err);
+        });
+      }
     }
 
-    // Update Redis (Session & Safety Cleanups)
-    if (redisReady) {
-      Promise.all([
-        redis.set(redisSessionKey, sessionId, 'EX', 3600),
-        redis.del(`bf:att:${normalizedUsername}`),
-        redis.del(redisBfKey),
-        redis.del(`user:locked:${user.id}`),
-        redis.del(`user:lastlockcheck:${user.id}`)
-      ]).catch(() => {});
+    if (!sessionCached) {
+      await persistLoginState(user.id, sessionId);
+      if (redisReady) {
+        Promise.all([
+          redis.set(redisSessionKey, sessionId, 'EX', 3600),
+          redis.del(`bf:att:${normalizedUsername}`),
+          redis.del(redisBfKey),
+          redis.del(`user:locked:${user.id}`),
+          redis.del(`user:lastlockcheck:${user.id}`)
+        ]).catch(() => {});
+      }
     }
 
     session.user = {

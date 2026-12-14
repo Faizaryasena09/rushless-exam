@@ -8,10 +8,10 @@ const LICENSE_FILE = path.join(process.cwd(), 'license_status.json');
 
 // License dibaca pada SETIAP request (lewat middleware) tapi isinya nyaris
 // tidak pernah berubah. Tanpa cache, tiap request menembak MySQL 1-2x hanya
-// untuk cek lisensi. Cache di-memory per worker dengan TTL pendek;
+// untuk cek lisensi. Cache di-memory per worker dengan TTL 5 menit;
 // `invalidateLicenseCache()` dipanggil setiap kali lisensi ditulis supaya
 // perubahan tetap langsung terasa.
-const LICENSE_CACHE_TTL_MS = Number.parseInt(process.env.LICENSE_CACHE_TTL_MS, 10) || 15000;
+const LICENSE_CACHE_TTL_MS = Number.parseInt(process.env.LICENSE_CACHE_TTL_MS, 10) || 5 * 60 * 1000;
 const EVALUATION_CACHE_TTL_MS = 10_000;
 const LAST_SEEN_WRITE_INTERVAL_MS = 60_000;
 const LICENSE_CHANGE_CHANNEL = 'license_change';

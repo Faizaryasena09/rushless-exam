@@ -67,7 +67,7 @@ export function formatMySQLDate(date = new Date()) {
 }
 
 const ACTIVITY_LOG_QUEUE = 'logs:buffer:activity';
-const EXAM_LOG_QUEUE     = 'logs:buffer:exam';
+const EXAM_LOG_QUEUE     = 'exam:log_queue';
 
 // Batas panjang antrean di Redis. Jika sudah penuh, log baru langsung diarahkan
 // ke fallback MySQL/file supaya RAM Redis tidak pernah tumbuh tanpa batas.
@@ -147,7 +147,7 @@ export async function logActivity({
 /**
  * Exam Specific Log (Buffered + Real-time Recent List)
  */
-export async function logExamActivity({ attemptId, actionType, description }) {
+export async function logExamActivity({ attemptId, actionType, description, critical = false }) {
     const logEntry = {
         attemptId,
         actionType,
@@ -155,19 +155,36 @@ export async function logExamActivity({ attemptId, actionType, description }) {
         timestamp: formatMySQLDate()
     };
 
+    // Log kritis (pelanggaran berat / auto-submit) harus segera terlihat dan
+    // tidak boleh tertunda oleh antrean Redis.
+    if (critical) {
+        try {
+            await ensureTable();
+            await query({
+                query: 'INSERT INTO rhs_exam_logs (attempt_id, action_type, description, created_at) VALUES (?, ?, ?, ?)',
+                values: [attemptId, actionType, description, logEntry.timestamp]
+            });
+            return;
+        } catch (err) {
+            recordInfraError('mysql-exam-insert', err, { note: 'Log ujian kritis disimpan ke fallback file' });
+            queueFallbackExam(logEntry);
+            return;
+        }
+    }
+
     if (isRedisReady()) {
         try {
             const queueLength = await redis.llen(EXAM_LOG_QUEUE);
             if (queueLength < MAX_LOG_QUEUE) {
                 const multi = redis.multi();
-                // 1. Push to global flush queue (for MySQL sync)
-                multi.lpush(EXAM_LOG_QUEUE, JSON.stringify(logEntry));
+                // 1. Push ke antrean global (flush batch ke MySQL tiap 15 dtk).
+                multi.rpush(EXAM_LOG_QUEUE, JSON.stringify(logEntry));
 
-                // 2. Push to per-attempt "recent" list (for instant admin view)
+                // 2. Push ke daftar "recent" per attempt (untuk tampilan admin).
                 const recentKey = `exam:logs:recent:${attemptId}`;
                 multi.lpush(recentKey, JSON.stringify(logEntry));
-                multi.ltrim(recentKey, 0, 49); // Keep only last 50 logs
-                multi.expire(recentKey, 600);   // Live for 10 minutes
+                multi.ltrim(recentKey, 0, 99); // 100 log terakhir
+                multi.expire(recentKey, 7200);  // 2 jam
 
                 await multi.exec();
 
@@ -225,8 +242,10 @@ async function requeueExamBatch(batch) {
         if (isRedisReady()) {
             const len = await redis.llen(EXAM_LOG_QUEUE);
             if (len + batch.length <= MAX_LOG_QUEUE) {
+                // RPUSH saat enqueue + LPOP saat flush = FIFO (tertua dulu).
+                // Saat requeue, kembalikan batch ke head dengan urutan semula.
                 for (let i = batch.length - 1; i >= 0; i--) {
-                    await redis.rpush(EXAM_LOG_QUEUE, JSON.stringify(batch[i]));
+                    await redis.lpush(EXAM_LOG_QUEUE, JSON.stringify(batch[i]));
                 }
                 return;
             }
@@ -304,7 +323,7 @@ export async function flushExamLogs() {
         lockAcquired = true;
 
         for (let i = 0; i < FLUSH_BATCH_SIZE; i++) {
-            const rawLog = await redis.rpop(EXAM_LOG_QUEUE);
+            const rawLog = await redis.lpop(EXAM_LOG_QUEUE);
             if (!rawLog) break;
             try {
                 batch.push(JSON.parse(rawLog));
@@ -327,6 +346,12 @@ export async function flushExamLogs() {
         console.log(`[Logger] Flushed ${batch.length} exam logs.`);
     } catch (err) {
         recordInfraError('redis-exam-flush', err, { note: 'Batch dikembalikan ke antrean/fallback' });
+        // Attempt sudah dihapus (mis. cleanup benchmark) -> log tidak punya
+        // induk lagi. Jangan requeue selamanya; buang batch ini.
+        if (err?.code === 'ER_NO_REFERENCED_ROW_2' || err?.errno === 1452) {
+            console.warn(`[Logger] ${batch.length} exam log dibuang karena attempt sudah terhapus.`);
+            return;
+        }
         await requeueExamBatch(batch);
     } finally {
         if (lockAcquired) {

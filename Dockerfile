@@ -19,6 +19,8 @@ WORKDIR /app
 
 ENV NODE_ENV production
 ENV NEXT_TELEMETRY_DISABLED 1
+# libuv threadpool lebih besar agar bcrypt/crypto/DNS/file I/O tidak antre di 4 thread.
+ENV UV_THREADPOOL_SIZE=16
 
 # Zona waktu default. Ini hanya DEFAULT - selalu bisa ditimpa saat runtime
 # lewat environment variable (docker-compose env_file / Coolify env vars).
@@ -54,6 +56,8 @@ COPY --from=builder --chown=nextjs:nodejs /app/.next/static ./.next/static
 
 # Copy ecosystem config
 COPY --chown=nextjs:nodejs ecosystem.config.js ./
+# Preload tuning HTTP (keep-alive/headers/maxConnections) untuk standalone server.
+COPY --chown=nextjs:nodejs http-server-tuning.js ./
 
 # Entrypoint: siapkan /app/data/redis dan fallback bila volume root:root.
 COPY docker-entrypoint.sh /usr/local/bin/docker-entrypoint.sh

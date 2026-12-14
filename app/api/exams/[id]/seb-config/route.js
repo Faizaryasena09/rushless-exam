@@ -2,6 +2,7 @@ import { query } from '@/app/lib/db';
 import { NextResponse } from 'next/server';
 import crypto from 'crypto';
 import { cookies } from 'next/headers';
+import { getPublicOrigin, originFromHost } from '@/app/lib/url';
 
 export async function GET(request, { params }) {
     const { id: examId } = await params;
@@ -47,24 +48,29 @@ export async function GET(request, { params }) {
 
         // 5. Construct the PList XML
         const reqUrl = new URL(request.url);
-        const searchParams = reqUrl.searchParams;
-        
-        // Use the exact protocol and host the browser is running on, bypassing proxy logic (like cloudflare tunnels routing to localhost)
-        const clientProtocol = searchParams.get('clientProtocol');
-        const clientHost = searchParams.get('clientHost');
-        
-        const domain = clientHost || request.headers.get('host') || reqUrl.host;
-        const protocol = clientProtocol || request.headers.get('x-forwarded-proto') || reqUrl.protocol.replace(':', '');
-        
-        // Pass an absolute redirect URL to prevent the handoff route from redirecting to localhost behind a proxy
-        const absoluteRedirect = `${protocol}://${domain}/dashboard/exams/kerjakan/${examId}`;
-        const startURL = `${protocol}://${domain}/api/auth/handoff?token=${handoffToken}&amp;redirect=${encodeURIComponent(absoluteRedirect)}`;
-        const quitURL = `${protocol}://${domain}/seb-quit-signal`;
-        
+        const configParams = reqUrl.searchParams;
+
+        // Gunakan origin publik yang benar. `clientProtocol`/`clientHost`
+        // dikirim browser asli, tetapi tetap divalidasi agar tidak berisi
+        // 0.0.0.0 / 127.0.0.1 (alamat bind internal container).
+        const clientProtocol = configParams.get('clientProtocol');
+        const clientHost = configParams.get('clientHost');
+
+        const publicOrigin = getPublicOrigin(request);
+        const clientOrigin = originFromHost(clientHost, clientProtocol);
+        const origin = clientOrigin || publicOrigin;
+
+        // Pass an absolute redirect URL so the handoff route never resolves
+        // against the internal request URL (which can be http://0.0.0.0:3000).
+        const absoluteRedirect = `${origin}/dashboard/exams/kerjakan/${examId}`;
+        const startURL = `${origin}/api/auth/handoff?token=${handoffToken}&amp;redirect=${encodeURIComponent(absoluteRedirect)}`;
+        const quitURL = `${origin}/seb-quit-signal`;
+
         console.log(`\n========== SEB CONFIG GENERATION ==========`);
         console.log(`Requested Domain: ${reqUrl.host}`);
         console.log(`Client Protocol (from Chrome): ${clientProtocol}`);
         console.log(`Client Host (from Chrome): ${clientHost}`);
+        console.log(`Public Origin: ${origin}`);
         console.log(`Final StartURL embedded: ${startURL}`);
         console.log(`===========================================\n`);
 

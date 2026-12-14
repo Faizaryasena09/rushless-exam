@@ -5,6 +5,7 @@ import { sessionOptions } from '@/app/lib/session';
 import { validateUserSession } from '@/app/lib/auth';
 import { query } from '@/app/lib/db';
 import bcrypt from 'bcryptjs';
+import { hashPassword } from '@/app/lib/password';
 
 async function getSession() {
     const cookieStore = await cookies();
@@ -91,7 +92,7 @@ export async function PUT(request) {
                 return NextResponse.json({ message: 'Password saat ini salah.' }, { status: 403 });
             }
 
-            const hashedPassword = await bcrypt.hash(newPassword, 10);
+            const hashedPassword = await hashPassword(newPassword, session.user.roleName);
             await query({
                 query: 'UPDATE rhs_users SET password = ? WHERE id = ?',
                 values: [hashedPassword, userId],

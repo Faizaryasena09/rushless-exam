@@ -3,8 +3,8 @@ import { getIronSession } from 'iron-session';
 import { cookies } from 'next/headers';
 import { sessionOptions } from '@/app/lib/session';
 import { query, transaction } from '@/app/lib/db';
-import bcrypt from 'bcryptjs';
 import { getLicenseEvaluation, evaluateUserLimit } from '@/app/lib/license';
+import { hashPassword } from '@/app/lib/password';
 
 const QUOTA_LOCK_NAME = 'rhs_users_quota';
 
@@ -122,7 +122,7 @@ export async function POST(request) {
             }
 
             try {
-                const hashedPassword = await bcrypt.hash(String(password), 10);
+                const hashedPassword = await hashPassword(String(password), normalizedRole);
                 await transaction(async (txQuery) => {
                     const lockRows = await txQuery({
                         query: 'SELECT GET_LOCK(?, 10) AS locked',

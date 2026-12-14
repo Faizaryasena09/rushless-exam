@@ -1,4 +1,5 @@
 import { NextResponse } from 'next/server';
+import { getPublicOrigin } from '@/app/lib/url';
 
 /**
  * Middleware for license enforcement and routing logic.
@@ -8,7 +9,16 @@ import { NextResponse } from 'next/server';
  * Hasilnya di-cache sebentar di memory edge supaya tidak satu request HTTP
  * (plus satu query DB) per request pengguna.
  */
-const LICENSE_CACHE_TTL_MS = 10_000;
+// Cache hasil cek valid selama 5 menit: ribuan request ujian tidak perlu
+// membanjiri endpoint lisensi internal (yang menyentuh DB) secara bersamaan.
+const LICENSE_CACHE_TTL_MS = 5 * 60 * 1000;
+// Grace period: kalau endpoint internal sedang timeout sementara padahal
+// lisensi terverifikasi valid dalam 15 menit terakhir, ujian yang sedang
+// berjalan tidak boleh terputus oleh 403.
+const LICENSE_GRACE_MS = 15 * 60 * 1000;
+// Hasil grace di-cache singkat supaya kita cepat mencoba cek ulang begitu
+// layanan internal pulih, tanpa memperpanjang jendela grace.
+const LICENSE_GRACE_CACHE_TTL_MS = 60 * 1000;
 // Batas waktu self-fetch internal. Tanpa ini, satu request yang menggantung
 // (mis. app belum siap / port salah) membuat SEMUA request dashboard ikut
 // menggantung dan browser hanya menampilkan spinner tanpa akhir.
@@ -31,15 +41,33 @@ function readLicenseCache() {
     }
 }
 
-function writeLicenseCache(value) {
+function readLastVerifiedValidAt() {
     try {
+        return Number(globalThis[LICENSE_CACHE_KEY]?.verifiedAt) || 0;
+    } catch {
+        return 0;
+    }
+}
+
+function writeLicenseCache(value, ttlMs = LICENSE_CACHE_TTL_MS, verifiedAt = null) {
+    try {
+        const now = Date.now();
         globalThis[LICENSE_CACHE_KEY] = {
             value,
-            expiresAt: Date.now() + LICENSE_CACHE_TTL_MS,
+            expiresAt: now + ttlMs,
+            // verifiedAt hanya bergerak saat verifikasi internal benar-benar
+            // berhasil. Hasil grace memakai verifiedAt lama sehingga grace
+            // tidak pernah diperpanjang sendiri.
+            verifiedAt: verifiedAt ?? (value === true ? now : readLastVerifiedValidAt()),
         };
     } catch {
         // Cache hanya bersifat optimal; kalau gagal, diabaikan saja.
     }
+}
+
+function withinLicenseGracePeriod() {
+    const verifiedAt = readLastVerifiedValidAt();
+    return verifiedAt > 0 && Date.now() - verifiedAt <= LICENSE_GRACE_MS;
 }
 
 function clearLicenseCache() {
@@ -91,7 +119,8 @@ export async function proxy(req) {
 
     // 3. Check License Status
     // Cache hasilnya supaya tidak memanggil API internal (yang menyentuh DB)
-    // untuk setiap request. Data lisensi jarang berubah, jadi TTL pendek cukup.
+    // untuk setiap request. Hasil valid di-cache 5 menit; kegagalan sementara
+    // memakai grace period 15 menit dari verifikasi valid terakhir.
     let valid = readLicenseCache();
     let licenseReason = null;
     if (valid === null) {
@@ -115,15 +144,29 @@ export async function proxy(req) {
                 // dicek langsung agar upload .rhslcs baru langsung efektif.
                 if (valid) writeLicenseCache(true);
                 else clearLicenseCache();
+            } else if (withinLicenseGracePeriod()) {
+                // Endpoint internal sedang bermasalah (mis. 502/503 saat
+                // puncak beban). Jangan putuskan ujian yang sedang berjalan.
+                console.warn(`[License] Internal check HTTP ${res.status}; memakai grace period.`);
+                valid = true;
+                writeLicenseCache(true, LICENSE_GRACE_CACHE_TTL_MS, readLastVerifiedValidAt());
             } else {
-                // Fail-closed: internal check gagal tidak boleh membuka aplikasi.
+                // Fail-closed: internal check gagal tanpa riwayat valid.
                 valid = false;
                 licenseReason = `Internal license check failed (HTTP ${res.status})`;
             }
         } catch (error) {
-            console.error('Middleware license check failed:', error);
-            valid = false;
-            licenseReason = 'Internal license check failed';
+            if (withinLicenseGracePeriod()) {
+                // Timeout/jaringan sementara: lisensi valid 15 menit terakhir,
+                // jadi biarkan siswa melanjutkan ujian tanpa 403.
+                console.warn('[License] Internal check timeout; memakai grace period.');
+                valid = true;
+                writeLicenseCache(true, LICENSE_GRACE_CACHE_TTL_MS, readLastVerifiedValidAt());
+            } else {
+                console.error('Middleware license check failed:', error);
+                valid = false;
+                licenseReason = 'Internal license check failed';
+            }
         }
     }
 
@@ -145,14 +188,14 @@ export async function proxy(req) {
         if (pathname.startsWith('/dashboard')) {
             const target = '/dashboard/license';
             if (pathname !== target) {
-                return NextResponse.redirect(new URL(target, req.url));
+                return NextResponse.redirect(new URL(target, getPublicOrigin(req)));
             }
             return NextResponse.next();
         }
 
         // For other routes (like students taking exams), redirect to login.
         if (pathname !== '/') {
-            return NextResponse.redirect(new URL('/', req.url));
+            return NextResponse.redirect(new URL('/', getPublicOrigin(req)));
         }
     }
 

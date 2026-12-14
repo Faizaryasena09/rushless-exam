@@ -4,9 +4,11 @@ import { cookies } from 'next/headers';
 import { sessionOptions } from '@/app/lib/session';
 import { query, transaction } from '@/app/lib/db';
 import redis, { isRedisReady } from '@/app/lib/redis';
-import bcrypt from 'bcryptjs';
 import { logFromRequest, getClientIP } from '@/app/lib/logger';
 import { getLicenseEvaluation, evaluateUserLimit } from '@/app/lib/license';
+import { hashPassword } from '@/app/lib/password';
+import { clearPresence } from '@/app/lib/presence';
+import { clearUserAnswerBuffers } from '@/app/lib/exam-buffer';
 
 const QUOTA_LOCK_NAME = 'rhs_users_quota';
 
@@ -91,7 +93,7 @@ export async function POST(request) {
     }
 
     const evaluation = await getLicenseEvaluation();
-    const hashedPassword = await bcrypt.hash(password, 10);
+    const hashedPassword = await hashPassword(password, role);
 
     let insertId;
     try {
@@ -176,7 +178,7 @@ export async function PUT(request) {
     const values = [username, name || null, role, class_id];
 
     if (password) {
-      const hashedPassword = await bcrypt.hash(password, 10);
+      const hashedPassword = await hashPassword(password, role);
       q += ', password = ?';
       values.push(hashedPassword);
     }
@@ -270,6 +272,49 @@ export async function PUT(request) {
   }
 }
 
+/**
+ * Bersihkan jejak realtime user dari Redis sebelum baris DB dihapus:
+ * online, last_activity, session, daftar ujian aktif, buffer jawaban, dan
+ * buffer attempt (exam:ans:<attemptId>).
+ */
+async function cleanupUserRealtimeState(userIds) {
+  const ids = Array.from(new Set((userIds || []).map(Number).filter((id) => Number.isInteger(id) && id > 0)));
+  if (ids.length === 0) return;
+
+  const placeholders = ids.map(() => '?').join(', ');
+  const attemptRows = await query({
+    query: `SELECT id, exam_id FROM rhs_exam_attempts WHERE user_id IN (${placeholders})`,
+    values: ids,
+  }).catch(() => []);
+
+  const examIds = Array.from(new Set(attemptRows.map((row) => Number(row.exam_id)).filter(Boolean)));
+  const attemptIds = attemptRows.map((row) => Number(row.id)).filter(Boolean);
+
+  await clearPresence(ids, { clearLastActivity: true });
+  await clearUserAnswerBuffers(ids, examIds, attemptIds);
+
+  if (!isRedisReady()) return;
+  try {
+    const CHUNK = 500;
+    for (let i = 0; i < ids.length; i += CHUNK) {
+      const pipeline = redis.pipeline();
+      for (const id of ids.slice(i, i + CHUNK)) {
+        pipeline.del(`session:${id}`);
+        pipeline.del(`user:active_exams:${id}`);
+        pipeline.del(`user:locked:${id}`);
+        pipeline.del(`user:lastlockcheck:${id}`);
+        for (const examId of examIds) {
+          pipeline.del(`exam:active-attempt:${id}:${examId}`);
+          pipeline.del(`exam:attempt-meta:${id}:${examId}`);
+        }
+      }
+      await pipeline.exec();
+    }
+  } catch (error) {
+    console.warn('[Users] Gagal membersihkan key Redis user:', error?.message || error);
+  }
+}
+
 export async function DELETE(request) {
   const session = await getAdminSession(request);
   if (!session) {
@@ -285,6 +330,14 @@ export async function DELETE(request) {
       // Get the class name first for logging
       const classInfo = await query({ query: 'SELECT class_name FROM rhs_classes WHERE id = ?', values: [classId] });
       const className = classInfo.length > 0 ? classInfo[0].class_name : `classId:${classId}`;
+
+      // Kumpulkan id user sebelum dihapus untuk membersihkan key Redis mereka
+      // (online/session/buffer jawaban).
+      const classUsers = await query({
+        query: 'SELECT id FROM rhs_users WHERE class_id = ?',
+        values: [classId],
+      }).catch(() => []);
+      await cleanupUserRealtimeState(classUsers.map((u) => u.id));
 
       const result = await query({
         query: 'DELETE FROM rhs_users WHERE class_id = ?',
@@ -304,6 +357,8 @@ export async function DELETE(request) {
     // Get username before deleting for the log
     const users = await query({ query: 'SELECT username FROM rhs_users WHERE id = ?', values: [id] });
     const targetUser = users.length > 0 ? users[0].username : `id:${id}`;
+
+    await cleanupUserRealtimeState([id]);
 
     await query({
       query: 'DELETE FROM rhs_users WHERE id = ?',

@@ -118,6 +118,19 @@ export async function ensureActivityLogsSchema() {
             }
         }
 
+        // Index komposit untuk modal Log Realtime per attempt.
+        try {
+            await query({
+                query: 'ALTER TABLE rhs_exam_logs ADD INDEX idx_exam_logs_attempt_id (attempt_id, id)'
+            });
+        } catch (err) {
+            if (err && (err.errno === 1061 || err.code === 'ER_DUP_KEYNAME' || /duplicate key name/i.test(err.message || ''))) {
+                // sudah ada, aman
+            } else {
+                console.error('[ActivityLogSchema] Gagal membuat index idx_exam_logs_attempt_id:', err.message);
+            }
+        }
+
         schemaReady = true;
     })();
 

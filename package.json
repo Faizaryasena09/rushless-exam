@@ -6,8 +6,12 @@
     "dev": "next dev --turbo",
     "build": "next build",
     "start": "next start",
+    "prepare:standalone": "node scripts/prepare-standalone.js",
+    "start:cluster": "node scripts/prepare-standalone.js && pm2 start ecosystem.config.js",
+    "stop:cluster": "pm2 delete ecosystem.config.js",
     "lint": "eslint",
-    "rhsls": "node scripts/rhsls.js"
+    "rhsls": "node scripts/rhsls.js",
+    "benchmark": "node tests/run-benchmark.mjs"
   },
   "bin": {
     "rhsls": "scripts/rhsls.js"
@@ -24,6 +28,7 @@
     "mammoth": "^1.11.0",
     "mysql2": "^3.15.3",
     "next": "16.0.6",
+    "pm2": "^7.1.4",
     "react": "19.2.0",
     "react-dom": "19.2.0",
     "react-easy-crop": "^5.5.6",

@@ -5,16 +5,38 @@ import { sessionOptions } from '@/app/lib/session';
 import { query } from '@/app/lib/db';
 import { logExamActivity, logSystemError } from '@/app/lib/logger';
 import redis, { isRedisReady } from '@/app/lib/redis';
+import { validateUserSessionFast } from '@/app/lib/auth';
 
 async function getSession() {
   const cookieStore = await cookies();
   return await getIronSession(cookieStore, sessionOptions);
 }
 
+/**
+ * Verifikasi attempt milik user. Jalur cepat memakai `exam:attempt-owner`
+ * yang ditulis start-attempt, jadi log navigasi tidak menambah SELECT.
+ */
+async function isAttemptOwnedBy(userId, attemptId) {
+  if (isRedisReady()) {
+    const cached = await redis.get(`exam:attempt-owner:${attemptId}`).catch(() => null);
+    if (cached) return Number(cached) === Number(userId);
+  }
+
+  const rows = await query({
+    query: 'SELECT user_id FROM rhs_exam_attempts WHERE id = ? LIMIT 1',
+    values: [attemptId],
+  });
+  if (rows.length === 0) return false;
+  if (isRedisReady()) {
+    redis.set(`exam:attempt-owner:${attemptId}`, rows[0].user_id, 'EX', 86400).catch(() => {});
+  }
+  return Number(rows[0].user_id) === Number(userId);
+}
+
 export async function POST(request) {
   const session = await getSession();
 
-  if (!session.user) {
+  if (!session.user || !(await validateUserSessionFast(session))) {
     return NextResponse.json({ message: 'Unauthorized' }, { status: 401 });
   }
 
@@ -25,8 +47,10 @@ export async function POST(request) {
       return NextResponse.json({ message: 'Missing required fields' }, { status: 400 });
     }
 
-    // Use Redis-buffered logging (Ultra Fast)
-    await logExamActivity({ attemptId, actionType, description });
+    const owned = await isAttemptOwnedBy(session.user.id, attemptId);
+    if (!owned) {
+      return NextResponse.json({ message: 'Attempt tidak ditemukan' }, { status: 403 });
+    }
 
     // --- Violation Handling Logic ---
     // Catatan: server TIDAK boleh mencocokkan string deskripsi dari client,
@@ -56,13 +80,25 @@ export async function POST(request) {
           values: [attemptId, session.user.id]
         });
 
-        // 3. Notify the student via Redis Pub/Sub
+        // 3. Tandai lock di Redis supaya resume start-attempt tidak membuka
+        //    attempt yang terkunci tanpa perlu query DB.
+        if (isRedisReady()) {
+          await redis.set(`exam:violation-lock:${attemptId}`, '1', 'EX', 86400).catch(() => {});
+        }
+
+        // 4. Log pelanggaran berat LANGSUNG ke DB (jangan menunggu flush).
+        await logExamActivity({ attemptId, actionType, description, critical: true });
+
+        // 5. Notify the student via Redis Pub/Sub
         const { publish } = await import('@/app/lib/redis-pubsub');
         publish('violation_lock', { userId: examSettings[0].user_id });
         
         return NextResponse.json({ message: 'Log saved and exam LOCKED due to violation', locked: true });
       }
     }
+
+    // Log non-kritis cukup masuk antrean Redis (flush batch tiap 15 detik).
+    await logExamActivity({ attemptId, actionType, description });
 
     return NextResponse.json({ message: 'Log saved' });
   } catch (error) {
@@ -86,49 +122,61 @@ export async function GET(request) {
   }
 
   try {
-    // 1. Fetch persistent logs from MySQL
-    const dbLogs = await query({
-      query: 'SELECT * FROM rhs_exam_logs WHERE attempt_id = ? ORDER BY created_at ASC',
-      values: [attemptId],
-    });
-
-    // 2. Fetch "flying" logs from Redis (not yet flushed to DB)
-    let recentLogs = [];
+    // 1. Jalur instan: 100 log terakhir per attempt ada di Redis.
     if (isRedisReady()) {
-      const redisLogsRaw = await redis.lrange(`exam:logs:recent:${attemptId}`, 0, -1).catch(() => []);
-      recentLogs = redisLogsRaw.map(raw => {
-        const parsed = JSON.parse(raw);
-        return {
-          id: `temp-${Date.now()}-${Math.random()}`,
-          attempt_id: attemptId,
-          action_type: parsed.actionType,
-          description: parsed.description,
-          created_at: parsed.timestamp
-        };
-      }).reverse(); // L-pushed logs are newest first, so reverse to match ASC order
+      const recentKey = `exam:logs:recent:${attemptId}`;
+      const redisLogsRaw = await redis.lrange(recentKey, 0, 99).catch(() => []);
+      if (redisLogsRaw.length > 0) {
+        const recentLogs = redisLogsRaw.map((raw) => {
+          try {
+            const parsed = JSON.parse(raw);
+            return {
+              id: `temp-${parsed.timestamp}-${Math.random()}`,
+              attempt_id: Number(attemptId),
+              action_type: parsed.actionType,
+              description: parsed.description,
+              created_at: parsed.timestamp,
+            };
+          } catch {
+            return null;
+          }
+        }).filter(Boolean).reverse(); // LPUSH = terbaru dulu; balik ke ASC
+        return NextResponse.json({ logs: recentLogs, cached: true });
+      }
+
+      // 2. Cache singkat hasil DB agar modal yang dibuka berulang tidak
+      //    menembak MariaDB terus-menerus.
+      const dbCacheKey = `exam:logs:db:${attemptId}`;
+      const dbCached = await redis.get(dbCacheKey).catch(() => null);
+      if (dbCached) {
+        try {
+          return NextResponse.json({ logs: JSON.parse(dbCached), cached: true });
+        } catch {
+          // cache rusak -> lanjut DB
+        }
+      }
     }
 
-    // 3. Merge and Deduplicate (simple sort by timestamp)
-    // We use a Map to avoid duplicates if flushing happened during our GET
-    const allLogsMap = new Map();
-    dbLogs.forEach(log => {
-        // Unique key: timestamp + type + description
-        const key = `${new Date(log.created_at).getTime()}-${log.action_type}-${log.description}`;
-        allLogsMap.set(key, log);
+    // 3. Fallback DB: LIMIT 100 + index (attempt_id, id).
+    const dbRows = await query({
+      query: `
+        SELECT id, attempt_id, action_type, description, created_at
+        FROM rhs_exam_logs
+        WHERE attempt_id = ?
+        ORDER BY id DESC
+        LIMIT 100
+      `,
+      values: [attemptId],
     });
-    
-    recentLogs.forEach(log => {
-        const key = `${new Date(log.created_at).getTime()}-${log.action_type}-${log.description}`;
-        if (!allLogsMap.has(key)) {
-            allLogsMap.set(key, log);
-        }
-    });
+    const logs = dbRows.slice().reverse();
 
-    const mergedLogs = Array.from(allLogsMap.values()).sort((a, b) => 
-        new Date(a.created_at).getTime() - new Date(b.created_at).getTime()
-    );
+    if (isRedisReady()) {
+      await redis
+        .set(`exam:logs:db:${attemptId}`, JSON.stringify(logs), 'EX', 5)
+        .catch(() => {});
+    }
 
-    return NextResponse.json({ logs: mergedLogs });
+    return NextResponse.json({ logs });
   } catch (error) {
     await logSystemError(error, { action: 'SYSTEM_EXAM_LOG_READ_FAILED', request, session, context: { endpoint: '/api/exams/logs' } });
     return NextResponse.json({ message: 'Failed to fetch logs' }, { status: 500 });

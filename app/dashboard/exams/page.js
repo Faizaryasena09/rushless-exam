@@ -6,6 +6,7 @@ import Link from 'next/link';
 import { useUser } from '@/app/context/UserContext';
 import { useLanguage } from '@/app/context/LanguageContext';
 import { wallClockToEpochMs } from '@/app/lib/timezone';
+import { getClientOrigin } from '@/app/lib/url';
 import { toast } from 'sonner';
 
 // --- Icons ---
@@ -191,13 +192,13 @@ const StudentExamActions = ({ exam, accent, nowMs }) => {
 
       if (!res.ok) throw new Error(data.message || 'Failed to generate handoff token');
 
-      const targetUrl = window.location.origin + '/dashboard/exams/kerjakan/' + exam.id;
+      const targetUrl = getClientOrigin() + '/dashboard/exams/kerjakan/' + exam.id;
       const launchUrl = `rushless-safer://lock?url=${encodeURIComponent(targetUrl)}&handoff_token=${data.token}`;
 
       window.location.href = launchUrl;
     } catch (err) {
       console.error('Launch failed:', err);
-      const targetUrl = window.location.origin + '/dashboard/exams/kerjakan/' + exam.id;
+      const targetUrl = getClientOrigin() + '/dashboard/exams/kerjakan/' + exam.id;
       window.location.href = `rushless-safer://lock?url=${encodeURIComponent(targetUrl)}`;
     } finally {
       setIsLaunching(false);
@@ -215,11 +216,11 @@ const StudentExamActions = ({ exam, accent, nowMs }) => {
 
       if (!res.ok) throw new Error(data.message || 'Failed to generate SEB token');
 
-      const protocol = window.location.protocol === 'https:' ? 'sebs://' : 'seb://';
-      const host = window.location.host;
-      const clientProtocol = window.location.protocol.replace(':', '');
-      const clientHost = window.location.host;
-      const launchUrl = `${protocol}${host}/api/exams/${exam.id}/seb-config?token=${data.token}&clientProtocol=${clientProtocol}&clientHost=${clientHost}`;
+      const clientUrl = new URL(getClientOrigin());
+      const protocol = clientUrl.protocol === 'https:' ? 'sebs://' : 'seb://';
+      const clientProtocol = clientUrl.protocol.replace(':', '');
+      const clientHost = clientUrl.host;
+      const launchUrl = `${protocol}${clientHost}/api/exams/${exam.id}/seb-config?token=${data.token}&clientProtocol=${clientProtocol}&clientHost=${clientHost}`;
       
       window.location.href = launchUrl;
     } catch (err) {
@@ -241,8 +242,8 @@ const StudentExamActions = ({ exam, accent, nowMs }) => {
 
       if (!res.ok) throw new Error(data.message || 'Failed to generate Geschool token');
 
-      const targetUrl = window.location.origin + '/dashboard/exams/kerjakan/' + exam.id;
-      const finalRedirectUrl = window.location.origin + `/api/auth/handoff?token=${data.token}&redirect=${encodeURIComponent(targetUrl)}`;
+      const targetUrl = getClientOrigin() + '/dashboard/exams/kerjakan/' + exam.id;
+      const finalRedirectUrl = getClientOrigin() + `/api/auth/handoff?token=${data.token}&redirect=${encodeURIComponent(targetUrl)}`;
       const launchUrl = `geschool://open?url=${encodeURIComponent(finalRedirectUrl)}`;
 
       window.location.href = launchUrl;

@@ -3,31 +3,20 @@ import { getIronSession } from 'iron-session';
 import { cookies } from 'next/headers';
 import { sessionOptions } from '@/app/lib/session';
 import { query } from '@/app/lib/db';
+import { resolvePublicRedirect } from '@/app/lib/url';
 
 const DEFAULT_REDIRECT = '/dashboard';
-
-/**
- * Hanya izinkan path relatif internal yang diawali satu '/'.
- * Menolak URL absolut (http://, https://), protocol-relative (//),
- * backslash, dan karakter kontrol.
- */
-function sanitizeRedirect(raw) {
-    if (!raw || typeof raw !== 'string') return DEFAULT_REDIRECT;
-    const value = raw.trim();
-    if (!value) return DEFAULT_REDIRECT;
-    if (!value.startsWith('/')) return DEFAULT_REDIRECT;
-    if (value.startsWith('//')) return DEFAULT_REDIRECT;
-    // Backslash & karakter kontrol (termasuk \r \n \t \0).
-    if (/[\u0000-\u001F\u007F\\]/.test(value)) return DEFAULT_REDIRECT;
-    // Tolak bentuk berprotokol (mis. "javascript:", "http:").
-    if (/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(value)) return DEFAULT_REDIRECT;
-    return value;
-}
 
 export async function GET(request) {
     const { searchParams } = new URL(request.url);
     const token = searchParams.get('token');
-    const redirectUrl = sanitizeRedirect(searchParams.get('redirect'));
+    // Selalu resolve ke origin publik: JANGAN memakai request.url karena di
+    // container/proxy bisa berisi http://0.0.0.0:3000 (ERR_CONNECTION_REFUSED).
+    const redirectTarget = resolvePublicRedirect(
+        request,
+        searchParams.get('redirect'),
+        DEFAULT_REDIRECT
+    );
 
     if (!token) {
         return NextResponse.json({ message: 'Token is required' }, { status: 400 });
@@ -95,7 +84,7 @@ export async function GET(request) {
         // because NextResponse.redirect might sometimes interfere with cookie setting if not handled carefully in Next.js app directory ?? 
         // Actually, session.save() should set the cookie on the store, but let's make sure we return a response that Next.js respects.
 
-        const response = NextResponse.redirect(new URL(redirectUrl, request.url));
+        const response = NextResponse.redirect(redirectTarget);
 
         // Explicitly sync the session cookie to the redirect response
         // This ensures compatibility with SEB's internal browser session management

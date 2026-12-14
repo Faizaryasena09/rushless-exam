@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useState, useCallback, useRef, useMemo } from 'react';
+import { useEffect, useState, useCallback, useRef, useMemo, memo, useDeferredValue } from 'react';
 import {
     ChevronUp, ChevronDown, ArrowUpDown, RefreshCcw, Users, Clock,
     FileSpreadsheet, PlusCircle, BellRing, CheckCircle2, HelpCircle, X, Eye
@@ -96,27 +96,46 @@ function ActionButton({ metaKey, icon: Icon, onClick, tone = 'slate', pulse = fa
     );
 }
 
+/* --- Global 1-second clock (satu interval untuk semua baris) --- */
+const clockListeners = new Set();
+let globalClockInterval = null;
+
+function subscribeClock(listener) {
+    clockListeners.add(listener);
+    if (!globalClockInterval) {
+        globalClockInterval = setInterval(() => {
+            const now = Date.now();
+            for (const fn of clockListeners) {
+                try { fn(now); } catch { /* abaikan listener yang sudah unmount */ }
+            }
+        }, 1000);
+    }
+    return () => {
+        clockListeners.delete(listener);
+        if (clockListeners.size === 0 && globalClockInterval) {
+            clearInterval(globalClockInterval);
+            globalClockInterval = null;
+        }
+    };
+}
+
 /* --- Student Timer --- */
-function StudentTimer({ secondsLeft }) {
+const StudentTimer = memo(function StudentTimer({ secondsLeft }) {
     // Sisa waktu ditampilkan dari deadline absolut, bukan dengan mengurangi 1
     // detik tiap tick. Rantai setTimeout sebelumnya bisa melenceng jauh dari
     // timer siswa karena tiap tick menambah penundaan.
     const [display, setDisplay] = useState(secondsLeft);
+    const deadlineRef = useRef(null);
 
-    // Sisa waktu dihitung dari deadline absolut, bukan dikurangi 1 detik tiap
-    // tick: rantai setTimeout lama bisa melenceng jauh dari timer siswa karena
-    // tiap tick menambah penundaan sendiri.
-    //
-    // Nilai dari server dijadikan titik acuan di dalam effect, lalu display
-    // di-refresh dari sana. Tidak ada setState langsung di body effect supaya
-    // tidak memicu render bertingkat.
     useEffect(() => {
         if (secondsLeft === null || secondsLeft === undefined) return;
-        const deadline = Date.now() + secondsLeft * 1000;
-        const id = setInterval(() => {
-            setDisplay(Math.max(0, Math.round((deadline - Date.now()) / 1000)));
-        }, 250);
-        return () => clearInterval(id);
+        deadlineRef.current = Date.now() + secondsLeft * 1000;
+
+        // Satu interval global untuk semua baris (bukan setInterval per siswa).
+        return subscribeClock((now) => {
+            if (deadlineRef.current === null) return;
+            setDisplay(Math.max(0, Math.round((deadlineRef.current - now) / 1000)));
+        });
     }, [secondsLeft]);
 
     const isCritical = display !== null && display <= 300;
@@ -136,7 +155,7 @@ function StudentTimer({ secondsLeft }) {
             {isExpired ? 'Habis' : formatTime(display)}
         </span>
     );
-}
+});
 
 /* --- Log Panel --- */
 function LogPanel({ student, onClose, sseLog }) {
@@ -328,8 +347,15 @@ export default function ControlPanel() {
     const [lastUpdated, setLastUpdated] = useState(new Date());
     const [sseStatus, setSseStatus] = useState('connecting');
     const [redisActive, setRedisActive] = useState(true);
+    const [currentPage, setCurrentPage] = useState(1);
+    const [pageSize, setPageSize] = useState(50);
+    const pendingStudentsRef = useRef(null);
+    const pendingRoomsRef = useRef(null);
+    const pendingRedisRef = useRef(null);
+    const pendingAnswersRef = useRef(null);
     const [logStudent, setLogStudent] = useState(null);
     const [searchTerm, setSearchTerm] = useState('');
+    const deferredSearchTerm = useDeferredValue(searchTerm);
     const [selectedClass, setSelectedClass] = useState('All');
     const [selectedRoom, setSelectedRoom] = useState('All');
     const [sortConfig, setSortConfig] = useState({ key: 'name', direction: 'asc' });
@@ -354,8 +380,14 @@ export default function ControlPanel() {
     useEffect(() => {
         let eventSource;
         let retryTimeout;
+        let flushTimer;
 
         const connect = () => {
+            if (typeof document !== 'undefined' && document.hidden) return;
+            if (retryTimeout) {
+                clearTimeout(retryTimeout);
+                retryTimeout = null;
+            }
             if (eventSource) eventSource.close();
             setSseStatus('connecting');
 
@@ -369,16 +401,17 @@ export default function ControlPanel() {
             eventSource.onmessage = (event) => {
                 try {
                     const data = JSON.parse(event.data);
+                    // Batching: buffer delta, jangan setState untuk setiap event.
+                    // UI di-flush maksimal 1x per 1.5 detik.
                     if (data.students) {
-                        setStudents(data.students);
-                        setRedisActive(data.redisActive ?? true);
-                        setLastUpdated(new Date());
+                        pendingStudentsRef.current = data.students;
+                        pendingRedisRef.current = data.redisActive ?? true;
                     }
                     if (data.rooms) {
-                        setRooms(data.rooms);
+                        pendingRoomsRef.current = data.rooms;
                     }
                     if (data.answers) {
-                        setLiveAnswers(data.answers);
+                        pendingAnswersRef.current = data.answers;
                     }
                     if (data.log_update) {
                         setSseLog(data.log_update);
@@ -396,11 +429,44 @@ export default function ControlPanel() {
             };
         };
 
+        flushTimer = setInterval(() => {
+            if (pendingStudentsRef.current !== null) {
+                setStudents(pendingStudentsRef.current);
+                pendingStudentsRef.current = null;
+                setRedisActive(pendingRedisRef.current ?? true);
+                setLastUpdated(new Date());
+            }
+            if (pendingRoomsRef.current !== null) {
+                setRooms(pendingRoomsRef.current);
+                pendingRoomsRef.current = null;
+            }
+            if (pendingAnswersRef.current !== null) {
+                setLiveAnswers(pendingAnswersRef.current);
+                pendingAnswersRef.current = null;
+            }
+        }, 1500);
+
+        // Jangan biarkan SSE menggantung saat tab berpindah ke background;
+        // ini mencegah koneksi menumpuk saat admin pindah halaman/tab.
+        const handleVisibility = () => {
+            if (document.hidden) {
+                if (eventSource) {
+                    eventSource.close();
+                    eventSource = null;
+                }
+            } else {
+                connect();
+            }
+        };
+        document.addEventListener('visibilitychange', handleVisibility);
+
         connect();
 
         return () => {
             if (eventSource) eventSource.close();
             if (retryTimeout) clearTimeout(retryTimeout);
+            if (flushTimer) clearInterval(flushTimer);
+            document.removeEventListener('visibilitychange', handleVisibility);
         };
     }, [showAnswers]);
 
@@ -446,8 +512,8 @@ export default function ControlPanel() {
 
     const filteredStudents = uniqueStudents.filter(student => {
         const matchesClass = selectedClass === 'All' || student.class_name === selectedClass;
-        const matchesSearch = student.name?.toLowerCase().includes(searchTerm.toLowerCase()) ||
-                              student.username?.toLowerCase().includes(searchTerm.toLowerCase());
+        const matchesSearch = student.name?.toLowerCase().includes(deferredSearchTerm.toLowerCase()) ||
+                              student.username?.toLowerCase().includes(deferredSearchTerm.toLowerCase());
         const matchesRoom = selectedRoom === 'All'
             ? true
             : selectedRoom === 'Unassigned'
@@ -515,6 +581,20 @@ export default function ControlPanel() {
         
         return data;
     }, [filteredStudents, sortConfig, onlineFirst]);
+
+    // Reset ke halaman 1 saat filter/pencarian/ukuran halaman berubah.
+    useEffect(() => {
+        setCurrentPage(1);
+    }, [searchTerm, selectedClass, selectedRoom, pageSize]);
+
+    const totalPages = Math.max(1, Math.ceil(sortedStudents.length / pageSize));
+    const safePage = Math.min(Math.max(1, currentPage), totalPages);
+
+    // Pagination client-side: maksimal 50 baris DOM, bukan 1.000+.
+    const paginatedStudents = useMemo(() => {
+        const start = (safePage - 1) * pageSize;
+        return sortedStudents.slice(start, start + pageSize);
+    }, [sortedStudents, safePage, pageSize]);
 
     const handleAction = async (action, payload, successMessage) => {
         const execute = async () => {
@@ -727,7 +807,10 @@ export default function ControlPanel() {
             {showGuide && <GuideModal isOpen={showGuide} onClose={() => setShowGuide(false)} />}
             {showAnswers && (
                 <LiveAnswersModal
-                    onClose={() => setShowAnswers(false)}
+                    onClose={() => {
+                        setShowAnswers(false);
+                        setLiveAnswers([]);
+                    }}
                     students={students}
                     liveAnswers={liveAnswers}
                 />
@@ -910,7 +993,7 @@ export default function ControlPanel() {
                         </tr>
                     </thead>
                     <tbody className="bg-white dark:bg-slate-900 divide-y divide-slate-200 dark:divide-slate-800">
-                        {sortedStudents.map(s => (
+                        {paginatedStudents.map(s => (
                             <tr key={s.id} className={`hover:bg-sky-50/60 dark:hover:bg-sky-950/20 transition-colors ${s.is_online ? 'bg-emerald-50/40 dark:bg-emerald-950/10' : ''}`}>
                                 <td className="px-6 py-4">
                                     <div className="flex items-center gap-3">
@@ -1021,7 +1104,7 @@ export default function ControlPanel() {
 
             {/* Kartu Mobile */}
             <div className="animate-fade-in-up md:hidden space-y-3" style={{ animationDelay: '150ms', animationFillMode: 'forwards' }}>
-                {sortedStudents.map(s => (
+                {paginatedStudents.map(s => (
                     <div key={s.id} className={`relative overflow-hidden rounded-2xl border p-4 space-y-3 ring-1 transition-all duration-200 ${
                         s.is_online
                             ? 'bg-emerald-50/40 dark:bg-emerald-950/10 border-emerald-200 dark:border-emerald-900/50 ring-emerald-500/10'
@@ -1128,6 +1211,44 @@ export default function ControlPanel() {
                     </div>
                 ))}
             </div>
+
+            {/* Pagination client-side: hanya 25/50/100 baris yang di-render */}
+            {sortedStudents.length > 0 && (
+                <div className="flex flex-col sm:flex-row items-center justify-between gap-3 bg-white dark:bg-slate-800 px-4 py-3 rounded-2xl border border-slate-200 dark:border-slate-700">
+                    <div className="text-xs font-semibold text-slate-500 dark:text-slate-400">
+                        Menampilkan {((safePage - 1) * pageSize) + 1}–{Math.min(safePage * pageSize, sortedStudents.length)} dari {sortedStudents.length} siswa
+                    </div>
+                    <div className="flex items-center gap-2">
+                        <label className="text-xs text-slate-500 dark:text-slate-400">Baris</label>
+                        <select
+                            value={pageSize}
+                            onChange={(e) => setPageSize(Number(e.target.value))}
+                            className="rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-2 py-1 text-xs font-semibold"
+                        >
+                            <option value={25}>25</option>
+                            <option value={50}>50</option>
+                            <option value={100}>100</option>
+                        </select>
+                        <button
+                            type="button"
+                            disabled={safePage <= 1}
+                            onClick={() => setCurrentPage((p) => Math.max(1, p - 1))}
+                            className="px-3 py-1.5 rounded-lg text-xs font-bold border border-slate-200 dark:border-slate-700 disabled:opacity-40"
+                        >
+                            Sebelumnya
+                        </button>
+                        <span className="text-xs font-bold tabular-nums px-1">{safePage}/{totalPages}</span>
+                        <button
+                            type="button"
+                            disabled={safePage >= totalPages}
+                            onClick={() => setCurrentPage((p) => Math.min(totalPages, p + 1))}
+                            className="px-3 py-1.5 rounded-lg text-xs font-bold border border-slate-200 dark:border-slate-700 disabled:opacity-40"
+                        >
+                            Berikutnya
+                        </button>
+                    </div>
+                </div>
+            )}
 
             {/* Pagination / Empty State */}
             {sortedStudents.length === 0 && (

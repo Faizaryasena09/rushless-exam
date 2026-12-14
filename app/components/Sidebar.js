@@ -334,6 +334,7 @@ function NavItem({ link, active, nested = false, accent = 'indigo' }) {
     <li>
       <Link
         href={link.href}
+        prefetch={false}
         aria-current={active ? 'page' : undefined}
         className={`group relative flex items-center gap-3 rounded-xl transition-all duration-200 ${nested ? 'px-3 py-2 text-[13px]' : 'px-3 py-2.5 text-sm'} font-semibold ${active
           ? c.active

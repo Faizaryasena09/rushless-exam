@@ -5,7 +5,7 @@ import { sessionOptions } from '@/app/lib/session';
 import { query } from '@/app/lib/db';
 import { seededShuffle } from '@/app/lib/utils';
 import { validateUserSession } from '@/app/lib/auth';
-import { recalculateExamScores, distributeExamPoints, invalidateExamCache, getExamQuestions } from '@/app/lib/exams';
+import { recalculateExamScores, distributeExamPoints, invalidateExamCache, getExamQuestions, getStudentExamQuestions } from '@/app/lib/exams';
 import { logFromRequest } from '@/app/lib/logger';
 import { MATRIX_TYPE, normalizeMatrixItems } from '@/app/lib/matrix';
 import redis, { isRedisReady } from '@/app/lib/redis';
@@ -54,6 +54,16 @@ async function teacherOwnsExam(teacherId, examId) {
  *  - ujian ditugaskan ke kelasnya dan ujian tidak disembunyikan/diarsipkan.
  */
 async function studentCanAccessExam(userId, classId, examId) {
+  // Jalur cepat: attempt aktif sudah ditulis start-attempt ke Redis.
+  // Ini menghindari 2 SELECT per siswa saat 1.000 siswa membuka soal.
+  if (isRedisReady()) {
+    const [activeAttemptId, cachedAccess] = await Promise.all([
+      redis.get(`exam:active-attempt:${userId}:${examId}`).catch(() => null),
+      redis.get(`exam:access:${userId}:${examId}`).catch(() => null),
+    ]);
+    if (activeAttemptId || cachedAccess === '1') return true;
+  }
+
   const activeAttempt = await query({
     query: `
       SELECT 1 FROM rhs_exam_attempts
@@ -62,7 +72,12 @@ async function studentCanAccessExam(userId, classId, examId) {
     `,
     values: [userId, examId],
   });
-  if (activeAttempt.length > 0) return true;
+  if (activeAttempt.length > 0) {
+    if (isRedisReady()) {
+      await redis.set(`exam:access:${userId}:${examId}`, '1', 'EX', 60).catch(() => {});
+    }
+    return true;
+  }
 
   if (!classId) return false;
 
@@ -78,7 +93,13 @@ async function studentCanAccessExam(userId, classId, examId) {
     `,
     values: [examId, classId],
   });
-  return assigned.length > 0;
+  if (assigned.length > 0) {
+    if (isRedisReady()) {
+      await redis.set(`exam:access:${userId}:${examId}`, '1', 'EX', 60).catch(() => {});
+    }
+    return true;
+  }
+  return false;
 }
 
 // GET handler to fetch all questions for an exam, with shuffling logic
@@ -115,7 +136,13 @@ export async function GET(request) {
   }
 
   try {
-    const examData = await getExamQuestions(examId);
+    // Kunci jawaban HANYA untuk admin/guru. Untuk siswa tidak boleh pernah
+    // dikirim ke browser (bisa dilihat lewat view-source/devtools), jadi
+    // siswa memakai cache soal yang sudah disanitasi (tanpa correct_option).
+    const isStudent = session.user.roleName === 'student';
+    const examData = isStudent
+      ? await getStudentExamQuestions(examId)
+      : await getExamQuestions(examId);
 
     if (!examData) {
       return NextResponse.json({ message: 'Exam not found' }, { status: 404 });
@@ -123,10 +150,6 @@ export async function GET(request) {
 
     const { shuffle_questions, shuffle_answers } = examData.settings;
     let questions = [...examData.questions]; // Deep copy for shuffling
-
-    // Kunci jawaban HANYA untuk admin/guru. Untuk siswa tidak boleh pernah
-    // dikirim ke browser (bisa dilihat lewat view-source/devtools).
-    const isStudent = session.user.roleName === 'student';
 
     // 3. Create a deterministic seed for this user and exam
     const seed = session.user.id + '-' + examId;

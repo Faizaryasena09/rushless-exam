@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { usePathname, useSearchParams } from 'next/navigation';
 
 /**
@@ -15,6 +15,35 @@ export default function NavigationProgress() {
   const [visible, setVisible] = useState(false);
   const timerRef = useRef(null);
   const prevPathRef = useRef(pathname + searchParams.toString());
+
+  const startProgress = useCallback(() => {
+    setVisible(true);
+    setProgress(15);
+
+    // Gradually increment progress to simulate loading
+    clearInterval(timerRef.current);
+    timerRef.current = setInterval(() => {
+      setProgress((prev) => {
+        if (prev >= 85) {
+          clearInterval(timerRef.current);
+          return 85; // Hold at 85% until navigation completes
+        }
+        // Slow down progress as it approaches 85%
+        const increment = (85 - prev) * 0.08;
+        return prev + Math.max(increment, 0.5);
+      });
+    }, 100);
+  }, []);
+
+  const completeProgress = useCallback(() => {
+    clearInterval(timerRef.current);
+    setProgress(100);
+    // Hide after animation completes
+    setTimeout(() => {
+      setVisible(false);
+      setProgress(0);
+    }, 400);
+  }, []);
 
   // Listen for link clicks globally - show bar immediately
   useEffect(() => {
@@ -33,45 +62,19 @@ export default function NavigationProgress() {
 
     document.addEventListener('click', handleLinkClick);
     return () => document.removeEventListener('click', handleLinkClick);
-  }, [pathname, searchParams]);
+  }, [pathname, searchParams, startProgress]);
 
   // Detect when navigation is complete (URL changes)
   useEffect(() => {
     const current = pathname + searchParams.toString();
     if (current !== prevPathRef.current) {
       prevPathRef.current = current;
-      completeProgress();
+      // Defer satu tick agar setState tidak terjadi sinkron di body effect.
+      const timer = setTimeout(() => completeProgress(), 0);
+      return () => clearTimeout(timer);
     }
-  }, [pathname, searchParams]);
-
-  const startProgress = () => {
-    setVisible(true);
-    setProgress(15);
-
-    // Gradually increment progress to simulate loading
-    clearInterval(timerRef.current);
-    timerRef.current = setInterval(() => {
-      setProgress((prev) => {
-        if (prev >= 85) {
-          clearInterval(timerRef.current);
-          return 85; // Hold at 85% until navigation completes
-        }
-        // Slow down progress as it approaches 85%
-        const increment = (85 - prev) * 0.08;
-        return prev + Math.max(increment, 0.5);
-      });
-    }, 100);
-  };
-
-  const completeProgress = () => {
-    clearInterval(timerRef.current);
-    setProgress(100);
-    // Hide after animation completes
-    setTimeout(() => {
-      setVisible(false);
-      setProgress(0);
-    }, 400);
-  };
+    return undefined;
+  }, [pathname, searchParams, completeProgress]);
 
   if (!visible) return null;
 

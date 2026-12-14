@@ -152,7 +152,7 @@ const EnglishContent = () => (
                 </div>
                 <div>
                     <h3 className="font-bold text-slate-800 mb-1">Disclaimer</h3>
-                    <p className="text-slate-600 text-sm">Provided "as is" without warranties. We strive for high availability but do not guarantee error-free operation.</p>
+                    <p className="text-slate-600 text-sm">Provided &quot;as is&quot; without warranties. We strive for high availability but do not guarantee error-free operation.</p>
                 </div>
             </div>
         </section>
@@ -241,7 +241,7 @@ const IndonesianContent = () => (
                 </div>
                 <div>
                     <h3 className="font-bold text-slate-800 mb-1">Penafian (Disclaimer)</h3>
-                    <p className="text-slate-600 text-sm">Disediakan "apa adanya". Kami berusaha agar sistem selalu aktif tetapi tidak menjamin bebas error.</p>
+                    <p className="text-slate-600 text-sm">Disediakan &quot;apa adanya&quot;. Kami berusaha agar sistem selalu aktif tetapi tidak menjamin bebas error.</p>
                 </div>
             </div>
         </section>

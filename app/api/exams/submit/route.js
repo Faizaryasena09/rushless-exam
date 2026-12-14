@@ -12,6 +12,12 @@ import { publish } from '@/app/lib/redis-pubsub';
 import { invalidateExamCache } from '@/app/lib/exams';
 import { MATRIX_TYPE, isMatrixAnswerComplete } from '@/app/lib/matrix';
 import { assertActiveLicense } from '@/app/lib/license-guard';
+import {
+    clearAttemptAnswerBuffer,
+    loadPersistedTemporaryAnswers,
+    persistTemporaryAnswers,
+    readBufferedAnswers,
+} from '@/app/lib/exam-buffer';
 
 // Toleransi (detik) sebelum submit dianggap terlambat.
 // Menyerap latensi jaringan, perbedaan jam server/komputer siswa, dan delay
@@ -60,6 +66,31 @@ async function resolveAttemptDeadline(examId, attempt) {
 async function getSession() {
   const cookieStore = await cookies();
   return await getIronSession(cookieStore, sessionOptions);
+}
+
+function delay(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function isDeadlockError(error) {
+  return error?.code === 'ER_LOCK_DEADLOCK'
+    || error?.code === 'ER_LOCK_WAIT_TIMEOUT'
+    || error?.errno === 1213
+    || error?.errno === 1205;
+}
+
+async function withDeadlockRetry(fn, attempts = 3) {
+  let lastError;
+  for (let i = 0; i < attempts; i++) {
+    try {
+      return await fn();
+    } catch (error) {
+      lastError = error;
+      if (!isDeadlockError(error) || i >= attempts - 1) throw error;
+      await delay(30 + Math.random() * 70);
+    }
+  }
+  throw lastError;
 }
 
 // POST handler for final exam submission
@@ -164,9 +195,34 @@ export async function POST(request) {
       }
     }
 
-    // 2. Penilaian (SAMA dengan auto-submit server -> app/lib/grading.js)
-    const grading = await gradeAnswers(examId, answers || {});
+    // 2. Redis-first: buffer autosave terbaru + key legacy dibaca sebelum DB.
+    const bufferedAnswers = await readBufferedAnswers(attemptId);
+    let legacyAnswers = {};
+    if (isRedisReady()) {
+      legacyAnswers = await redis
+        .hgetall(`temp:ans:${session.user.id}:${examId}`)
+        .then((hash) => hash || {})
+        .catch(() => ({}));
+    }
+
+    // 3. Gabungkan jawaban terbaru: MariaDB (hasil flush) < Redis legacy <
+    // Redis Hash attempt < body submit (kondisi final di browser).
+    const persistedAnswers = await loadPersistedTemporaryAnswers(session.user.id, examId).catch(() => ({}));
+    const mergedAnswers = { ...persistedAnswers, ...legacyAnswers, ...bufferedAnswers, ...(answers || {}) };
+
+    // 3. Penilaian (SAMA dengan auto-submit server -> app/lib/grading.js)
+    // Hitung nilai di memori, tidak ada query per soal.
+    const grading = await gradeAnswers(examId, mergedAnswers);
     const { score, maxPoints, earnedPoints, questionIds, rows } = grading;
+
+    // Pastikan arsip jawaban sementara lengkap: flush jawaban gabungan ke
+    // rhs_temporary_answer sekali (batch), lalu transaksi submit mengarsipkan
+    // dan menghapusnya. Idempotent, aman bila flush periodik sudah jalan.
+    await persistTemporaryAnswers({
+      userId: session.user.id,
+      examId,
+      answers: mergedAnswers,
+    }).catch(() => {});
 
     // 3. Check require_all_answered.
     // Catatan: `isForce` dari body request TIDAK lagi dipakai untuk melewati aturan
@@ -177,7 +233,7 @@ export async function POST(request) {
     if (requireAllAnswered && questionIds.length > 0 && attemptStatus === 'in_progress') {
       // Tabel pernyataan harus terisi semua barisnya, bukan cuma punya isian.
       const isComplete = (id) => {
-        const value = answers ? answers[id] : undefined;
+        const value = mergedAnswers ? mergedAnswers[id] : undefined;
         if (value === null || value === undefined || value === '') return false;
         const qInfo = grading.questionInfoMap?.[id];
         if (qInfo?.type === MATRIX_TYPE) {
@@ -194,10 +250,64 @@ export async function POST(request) {
       }
     }
 
+    // Idempotency guard: retry klik submit / submit bersamaan hanya boleh
+    // dinilai SATU kali. Request kedua menunggu request pertama selesai lalu
+    // mengembalikan skor sah yang sama.
+    const submitLockKey = `lock:submit:${attemptId}`;
+    let submitLockToken = null;
+    if (isRedisReady()) {
+      const token = `${session.user.id}-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+      const acquired = await redis
+        .set(submitLockKey, token, 'EX', 30, 'NX')
+        .catch(() => null);
+
+      if (acquired !== 'OK') {
+        const resultKey = `exam:submitted-result:${attemptId}`;
+        for (let i = 0; i < 20; i++) {
+          const cachedResultRaw = await redis.get(resultKey).catch(() => null);
+          if (cachedResultRaw) {
+            try {
+              const cachedResult = JSON.parse(cachedResultRaw);
+              return NextResponse.json({
+                message: 'Exam submitted successfully',
+                score: cachedResult.score,
+                saved: true,
+                duplicate: true,
+                show_result: cachedResult.show_result ?? (settingsRows.length > 0 ? settingsRows[0].show_result : false),
+              });
+            } catch {
+              // cache rusak -> lanjut polling DB
+            }
+          }
+
+          await delay(250);
+          const rows = await query({
+            query: 'SELECT status, score FROM rhs_exam_attempts WHERE id = ? AND user_id = ? LIMIT 1',
+            values: [attemptId, session.user.id],
+          }).catch(() => []);
+          if (rows[0]?.status === 'completed') {
+            return NextResponse.json({
+              message: 'Exam submitted successfully',
+              score: rows[0].score,
+              saved: true,
+              duplicate: true,
+              show_result: settingsRows.length > 0 ? settingsRows[0].show_result : false,
+            });
+          }
+        }
+        return NextResponse.json(
+          { message: 'Pengumpulan sedang diproses. Mohon tunggu sebentar.', processing: true },
+          { status: 409 }
+        );
+      }
+      submitLockToken = token;
+    }
+
+    try {
     let claimed = false;
 
     // 4. Simpan jawaban SELALU (upsert, idempotent) + selesaikan attempt kalau masih berjalan
-    await transaction(async (txQuery) => {
+    await withDeadlockRetry(() => transaction(async (txQuery) => {
       if (attemptStatus === 'in_progress') {
         const updateResult = await txQuery({
           query: `
@@ -235,11 +345,27 @@ export async function POST(request) {
           values: [attemptId, isForce ? 'Dikumpulkan otomatis oleh sistem (Waktu habis / dipaksa)' : 'Dikumpulkan oleh siswa'],
         });
       }
-    });
+    }));
 
-    // 5. Invalidate Redis caches
+    // 5. Invalidate Redis caches & hapus buffer jawaban attempt.
+    await clearAttemptAnswerBuffer(attemptId, { userId: session.user.id, examId });
     if (isRedisReady()) {
       const userId = session.user.id;
+      if (claimed) {
+        // Penanda hasil submit untuk GET /api/exams (tanpa query attempts).
+        const attemptCount = await redis
+          .get(`exam:attempt-count:${userId}:${examId}`)
+          .then((value) => Number.parseInt(value || '1', 10) || 1)
+          .catch(() => 1);
+        await redis
+          .set(
+            `exam:submitted:${userId}:${examId}`,
+            JSON.stringify({ attemptId, score, status: 'completed', count: attemptCount }),
+            'EX',
+            7 * 24 * 60 * 60,
+          )
+          .catch(() => {});
+      }
       await Promise.all([
         redis.del(`exam:active-attempt:${userId}:${examId}`),
         redis.del(`exam:attempt-meta:${userId}:${examId}`),
@@ -270,12 +396,33 @@ export async function POST(request) {
 
     const latestShowResult = (settingsRows.length > 0) ? settingsRows[0].show_result : false;
 
+    if (claimed && isRedisReady()) {
+      await redis
+        .set(
+          `exam:submitted-result:${attemptId}`,
+          JSON.stringify({ score, show_result: latestShowResult }),
+          'EX',
+          60,
+        )
+        .catch(() => {});
+    }
+
     return NextResponse.json({ 
       message: 'Exam submitted successfully', 
       score: score,
       saved: true,
       show_result: latestShowResult 
     });
+    } finally {
+      if (submitLockToken && isRedisReady()) {
+        try {
+          const current = await redis.get(submitLockKey);
+          if (current === submitLockToken) await redis.del(submitLockKey);
+        } catch {
+          // Lock akan kedaluwarsa sendiri (30 detik).
+        }
+      }
+    }
 
   } catch (error) {
     console.error('Submit Error:', error);

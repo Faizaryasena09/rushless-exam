@@ -19,14 +19,17 @@ function toNonNegativeInt(value, fallback) {
 }
 
 // PENTING: nilai-nilai di bawah bisa dikali jumlah worker PM2 (`instances`).
-// Total koneksi ke MySQL = DB_POOL_SIZE x jumlah instance.
-// Jaga totalnya jauh di bawah `max_connections` MySQL (default 151).
-const POOL_SIZE = toPositiveInt(process.env.DB_POOL_SIZE, 15);
-// Antrean hanya menyimpan callback kecil (~ratusan byte), jadi 5000 antrean
-// hanya memakai <-1 MB. Angkanya sengaja dibatasi: kalau 0 (unlimited),
-// lonjakan traffic akan menumpuk ribuan Promise dan proses bisa OOM.
-// Default `connectionLimit` mysql2 yang dangerous justru tidak ada batas antrean.
-const QUEUE_LIMIT = toNonNegativeInt(process.env.DB_QUEUE_LIMIT, 5000);
+// Total koneksi ke MySQL = DB_POOL_LIMIT x jumlah instance.
+// Jaga totalnya di bawah `max_connections` MySQL (default 151).
+// Pool diperbesar ke 150 untuk menahan puncak beban ujian serentak. Pastikan
+// jumlah worker PM2 dikurangi (mis. 1 instance) atau `max_connections` MariaDB
+// dinaikkan, karena 2 x 150 saja sudah melewati default 151.
+const POOL_SIZE = toPositiveInt(process.env.DB_POOL_LIMIT, 150);
+// queueLimit 0 = antrean tak terbatas. Permintaan yang menunggu koneksi
+// diantrekan sampai pool punya slot kosong, sehingga request ujian tidak
+// langsung gagal "Queue limit reached" saat puncak beban. Risikonya: lonjakan
+// ekstrem bisa menumpuk Promise di memory, jadi tetap batasi pool/instance.
+const QUEUE_LIMIT = toNonNegativeInt(process.env.DB_QUEUE_LIMIT, 0);
 const MAX_IDLE = toPositiveInt(process.env.DB_MAX_IDLE, POOL_SIZE);
 const IDLE_TIMEOUT = toPositiveInt(process.env.DB_IDLE_TIMEOUT, 60000);
 
@@ -37,10 +40,10 @@ const dbConfig = {
   password: process.env.DB_PASSWORD,
   database: process.env.DB_NAME,
   waitForConnections: true,
-  // Jangan pakai angka besar: inilah penyebab utama "Too many connections".
+  // Batasi koneksi fisik per worker (bisa dikali jumlah instance PM2).
   connectionLimit: POOL_SIZE,
-  // Batas antrean tunggu. Kalau 0 (unlimited), lonjakan traffic akan
-  // menumpuk ribuan Promise di memory dan proses bisa OOM.
+  // Batas antrean tunggu. 0 = tanpa batas: request menunggu koneksi sampai
+  // ada slot kosong, bukan langsung gagal saat puncak beban ujian.
   queueLimit: QUEUE_LIMIT,
   // Buang koneksi yang menganggur agar tidak menahan slot / threshold MySQL.
   maxIdle: MAX_IDLE,
@@ -137,7 +140,7 @@ export function closePool() {
   return poolClosing;
 }
 
-if (process.env.NODE_ENV === "production") {
+if (process.env.NODE_ENV === "production" && !globalThis.__rushlessShutdownHooks) {
   for (const signal of ["SIGTERM", "SIGINT"]) {
     process.once(signal, () => {
       closePool().finally(() => process.exit(0));

@@ -237,6 +237,10 @@ export async function POST(request) {
                         await Promise.all([
                             redis.del(`exam:active-attempt:${user_id}:${exam_id}`),
                             redis.del(`exam:attempt-meta:${user_id}:${exam_id}`),
+                            redis.del(`exam:attempt-meta:${attemptId}`),
+                            redis.del(`exam:violation-lock:${attemptId}`),
+                            redis.del(`exam:submitted:${user_id}:${exam_id}`),
+                            redis.del(`exam:attempt-count:${user_id}:${exam_id}`),
                             redis.del(`temp:ans:${user_id}:${exam_id}`),
                             redis.srem(`user:active_exams:${user_id}`, exam_id)
                         ]).catch(() => {});
@@ -280,6 +284,10 @@ export async function POST(request) {
                             await Promise.all([
                                 redis.del(`exam:active-attempt:${user_id}:${exam_id}`),
                                 redis.del(`exam:attempt-meta:${user_id}:${exam_id}`),
+                                redis.del(`exam:attempt-meta:${attemptId}`),
+                                redis.del(`exam:violation-lock:${attemptId}`),
+                                redis.del(`exam:submitted:${user_id}:${exam_id}`),
+                            redis.del(`exam:attempt-count:${user_id}:${exam_id}`),
                                 redis.del(`temp:ans:${user_id}:${exam_id}`),
                                 redis.srem(`user:active_exams:${user_id}`, exam_id)
                             ]).catch(() => {});
@@ -466,6 +474,10 @@ export async function POST(request) {
                     query: 'UPDATE rhs_exam_attempts SET is_violation_locked = 0 WHERE id = ?',
                     values: [attemptId]
                 });
+
+                if (isRedisReady()) {
+                    await redis.del(`exam:violation-lock:${attemptId}`).catch(() => {});
+                }
                 
                 // Step 4: Log
                 await query({

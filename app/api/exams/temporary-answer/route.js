@@ -3,10 +3,16 @@ import { getIronSession } from 'iron-session';
 import { cookies } from 'next/headers';
 import { sessionOptions } from '@/app/lib/session';
 import { query } from '@/app/lib/db';
-import { validateUserSession } from '@/app/lib/auth';
-import { getClientIP, logFromRequest } from '@/app/lib/logger';
+import { validateUserSessionFast } from '@/app/lib/auth';
 import redis, { isRedisReady } from '@/app/lib/redis';
 import { assertActiveLicense } from '@/app/lib/license-guard';
+import {
+  bufferTemporaryAnswers,
+  legacyAnswerKey,
+  loadPersistedTemporaryAnswers,
+  persistTemporaryAnswers,
+  readBufferedAnswers,
+} from '@/app/lib/exam-buffer';
 
 // Toleransi singkat (detik) agar simpan jawaban pada detik-detik terakhir
 // tidak gagal karena latensi jaringan / selisih jam.
@@ -45,9 +51,39 @@ async function getAttempt(userId, examId, onlyInProgress = false) {
   return rows.length > 0 ? rows[0] : null;
 }
 
-// Hitung batas akhir attempt (epoch detik) di server.
-// Mengembalikan null bila tidak bisa dihitung -> pemanggil fail-open,
-// konsisten dengan alur submit.
+/**
+ * Metadata attempt dari Redis (ditulis start-attempt). Menghindari SELECT
+ * attempt + setting ujian pada setiap autosave.
+ */
+async function getCachedAttemptMeta(userId, examId, { onlyInProgress = true } = {}) {
+  if (!isRedisReady()) return null;
+  try {
+    const raw = await redis.get(`exam:attempt-meta:${userId}:${examId}`);
+    if (!raw) return null;
+    const meta = JSON.parse(raw);
+    if (!meta || !meta.id) return null;
+    if (onlyInProgress && meta.status !== 'in_progress') return null;
+    return meta;
+  } catch {
+    return null;
+  }
+}
+
+// Hitung batas akhir attempt (epoch detik) dari metadata Redis.
+function deadlineFromMeta(meta) {
+  if (!meta) return null;
+  if (meta.timer_mode === 'async') {
+    const startTs = Number(meta.start_time_ts) || 0;
+    if (startTs > 0) {
+      return startTs + ((Number(meta.duration_minutes) || 0) * 60) + ((Number(meta.time_extension) || 0) * 60);
+    }
+    return null;
+  }
+  const endTs = Number(meta.end_time_ts) || 0;
+  return endTs > 0 ? endTs + ((Number(meta.time_extension) || 0) * 60) : null;
+}
+
+// Fallback: hitung batas akhir attempt dari DB (hanya saat cache miss).
 async function resolveAttemptDeadline(examId, attempt) {
   const rows = await query({
     query: `
@@ -80,11 +116,11 @@ async function resolveAttemptDeadline(examId, attempt) {
   return null;
 }
 
-// GET handler to fetch temporary answers for a user in an exam
+// GET handler: gabungkan jawaban MariaDB + Redis Hash terbaru.
 export async function GET(request) {
   const session = await getSession();
 
-  if (!session.user || !(await validateUserSession(session))) {
+  if (!session.user || !(await validateUserSessionFast(session))) {
     return NextResponse.json({ message: 'Unauthorized' }, { status: 401 });
   }
 
@@ -107,51 +143,39 @@ export async function GET(request) {
       return NextResponse.json({ message: 'Anda tidak memiliki attempt untuk ujian ini' }, { status: 403 });
     }
 
-    const redisKey = `temp:ans:${userId}:${examId}`;
+    // 1. Data yang sudah ter-flush ke MariaDB.
+    const dbAnswers = await loadPersistedTemporaryAnswers(userId, examId).catch(() => ({}));
 
-    // 1. Try Redis first (High speed)
-    if (isRedisReady()) {
-      const cached = await redis.hgetall(redisKey);
-      if (cached && Object.keys(cached).length > 0) {
-        return NextResponse.json(cached);
-      }
+    // 2. Data terbaru dari Redis Hash (attempt ini + key legacy rolling deploy).
+    const bufferedAnswers = await readBufferedAnswers(attempt.id);
+    let legacyAnswers = {};
+    if (isRedisReady() && Object.keys(bufferedAnswers).length === 0) {
+      legacyAnswers = await redis
+        .hgetall(legacyAnswerKey(userId, examId))
+        .then((hash) => hash || {})
+        .catch(() => ({}));
     }
 
-    // 2. Fallback to DB
-    const answers = await query({
-      query: `
-        SELECT question_id, selected_option 
-        FROM rhs_temporary_answer 
-        WHERE user_id = ? AND exam_id = ?
-      `,
-      values: [userId, examId],
-    });
+    // Redis menang atas MariaDB karena berisi tulisan paling baru.
+    const merged = { ...dbAnswers, ...legacyAnswers, ...bufferedAnswers };
 
-    const answersMap = answers.reduce((acc, answer) => {
-      acc[answer.question_id] = answer.selected_option;
-      return acc;
-    }, {});
-
-    // 3. Backfill Redis if it was a cache miss
-    if (isRedisReady() && Object.keys(answersMap).length > 0) {
-      await redis.hmset(redisKey, answersMap).catch(() => {});
-      await redis.expire(redisKey, 7200).catch(() => {}); // 2 hour TTL
+    // 3. Backfill cache attempt bila sebelumnya hanya ada di DB/legacy.
+    if (isRedisReady() && Object.keys(merged).length > 0 && Object.keys(bufferedAnswers).length === 0) {
+      await bufferTemporaryAnswers({ attemptId: attempt.id, userId, examId, answers: merged }).catch(() => {});
     }
 
-    return NextResponse.json(answersMap);
+    return NextResponse.json(merged);
   } catch (error) {
     return NextResponse.json({ message: 'Failed to retrieve temporary answers', error: error.message }, { status: 500 });
   }
 }
 
-// POST handler to save (upsert) a temporary answer
-// Mendukung dua format:
-//   { examId, questionId, selectedOption }  -> satu soal (klik biasa)
-//   { examId, answers: { qid: value } }     -> banyak soal (sendBeacon / flush)
+// POST handler: tulis ke Redis Hash (buffered). MariaDB hanya menerima flush
+// batch 15 detik; jika Redis mati, langsung fallback upsert DB.
 export async function POST(request) {
   const session = await getSession();
 
-  if (!session.user || !(await validateUserSession(session))) {
+  if (!session.user || !(await validateUserSessionFast(session))) {
     return NextResponse.json({ message: 'Unauthorized' }, { status: 401 });
   }
 
@@ -169,14 +193,15 @@ export async function POST(request) {
     const { examId: rawExamId, questionId, selectedOption, answers } = payload;
     const userId = session.user.id;
 
-    // examId wajib valid.
     const examId = parseExamId(rawExamId);
     if (examId === null) {
       return NextResponse.json({ message: 'Missing required fields' }, { status: 400 });
     }
 
-    // Wajib punya attempt in_progress untuk ujian ini.
-    const attempt = await getAttempt(userId, examId, true);
+    // Wajib punya attempt in_progress. Jalur panas memakai cache Redis dari
+    // start-attempt; DB hanya disentuh saat cache miss.
+    const cachedMeta = await getCachedAttemptMeta(userId, examId);
+    const attempt = cachedMeta || await getAttempt(userId, examId, true);
     if (!attempt) {
       return NextResponse.json(
         { message: 'Ujian sudah selesai atau attempt tidak aktif' },
@@ -185,7 +210,9 @@ export async function POST(request) {
     }
 
     // Cek deadline server-side (+ toleransi singkat).
-    const deadline = await resolveAttemptDeadline(examId, attempt);
+    const deadline = cachedMeta
+      ? deadlineFromMeta(cachedMeta)
+      : await resolveAttemptDeadline(examId, attempt);
     if (deadline !== null) {
       const now_ts = Math.floor(Date.now() / 1000);
       if (now_ts > deadline + SAVE_DEADLINE_GRACE_SECONDS) {
@@ -211,45 +238,23 @@ export async function POST(request) {
       return NextResponse.json({ message: 'Nothing to save' }, { status: 200 });
     }
 
-// 1. Save to Redis (instant, source of truth saat Redis aktif)
-    if (isRedisReady()) {
-      const redisKey = `temp:ans:${userId}:${examId}`;
-      // HSET dipecah per 200 pasangan agar tidak melebihi batas argumen perintah
-      const CHUNK = 200;
-      for (let i = 0; i < entries.length; i += CHUNK) {
-        const flat = [];
-        entries.slice(i, i + CHUNK).forEach(([qid, val]) => {
-          flat.push(String(qid), val === null || val === undefined ? '' : String(val));
-        });
-        if (flat.length > 0) {
-          await redis.hset(redisKey, ...flat).catch(() => {});
-        }
-      }
-      await redis.expire(redisKey, 7200).catch(() => {}); // Refresh TTL
+    const buffered = await bufferTemporaryAnswers({
+      attemptId: attempt.id,
+      userId,
+      examId,
+      answers: answerMap,
+    });
+
+    // Fallback: Redis tidak tersedia -> tulis langsung ke MariaDB.
+    if (!buffered) {
+      await persistTemporaryAnswers({ userId, examId, answers: answerMap });
     }
 
-    // 2. Sync ke MySQL (batch upsert; selected_option sudah TEXT sehingga
-    //    jawaban panjang seperti essay/matching JSON tidak terpotong)
-    const CHUNK = 200;
-    for (let i = 0; i < entries.length; i += CHUNK) {
-      const chunk = entries.slice(i, i + CHUNK);
-      const valueTuples = chunk.map(() => '(?, ?, ?, ?)').join(', ');
-      const flatValues = [];
-      chunk.forEach(([qid, val]) => {
-        flatValues.push(userId, examId, qid, val === undefined ? null : val);
-      });
-
-      await query({
-        query: `
-          INSERT INTO rhs_temporary_answer (user_id, exam_id, question_id, selected_option)
-          VALUES ${valueTuples}
-          ON DUPLICATE KEY UPDATE selected_option = VALUES(selected_option)
-        `,
-        values: flatValues,
-      });
-    }
-
-    return NextResponse.json({ message: 'Answer saved temporarily', saved: entries.length }, { status: 200 });
+    return NextResponse.json({
+      message: 'Answer saved temporarily',
+      saved: entries.length,
+      buffered,
+    }, { status: 200 });
   } catch (error) {
     console.error('Temporary answer save error:', error);
     return NextResponse.json({ message: 'Failed to save temporary answer', error: error.message }, { status: 500 });

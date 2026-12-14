@@ -97,3 +97,44 @@ export async function validateUserSession(session) {
         return false;
     }
 }
+
+/**
+ * Versi ringan untuk endpoint heartbeat/hot-path.
+ * Semua pengecekan Redis dilakukan dalam SATU pipeline (1 round-trip TCP):
+ * GET session, GET lock, dan EXPIRE session. Jika cache session tidak ada,
+ * fallback ke validasi lengkap (DB) agar single-device tetap aman.
+ */
+export async function validateUserSessionFast(session) {
+    if (!session || !session.user || !session.user.id || !session.user.session_id) {
+        return false;
+    }
+    if (!isRedisReady()) {
+        return validateUserSession(session);
+    }
+
+    const userId = session.user.id;
+    const cookieSessionId = session.user.session_id;
+    const redisKey = `session:${userId}`;
+    const lockedKey = `user:locked:${userId}`;
+
+    try {
+        const pipeline = redis.pipeline();
+        pipeline.get(redisKey);
+        pipeline.get(lockedKey);
+        pipeline.expire(redisKey, 3600);
+        const results = await pipeline.exec();
+
+        const cachedSessionId = results?.[0]?.[1];
+        const locked = results?.[1]?.[1];
+
+        if (!cachedSessionId) {
+            // Cache miss: validasi penuh (DB) lalu isi ulang cache.
+            return validateUserSession(session);
+        }
+        if (cachedSessionId !== cookieSessionId) return false;
+        if (locked === '1') return false;
+        return true;
+    } catch {
+        return validateUserSession(session);
+    }
+}

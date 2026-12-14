@@ -9,6 +9,7 @@ import MatrixTable from '@/app/components/exam/MatrixTable';
 import ImageLightbox from '@/app/components/exam/ImageLightbox';
 import ExamToolkit from '@/app/components/exam/ExamToolkit';
 import { MATRIX_TYPE, normalizeMatrixColumns, normalizeMatrixItems, parseMatrixAnswer, isMatrixAnswerComplete } from '@/app/lib/matrix';
+import { getClientOrigin } from '@/app/lib/url';
 
 const JoditEditor = dynamic(() => import('jodit-react'), { ssr: false });
 
@@ -1041,13 +1042,14 @@ export default function ExamTakingPage() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           attemptId: attemptDetails.id,
+          examId: Number(examId),
           ...dataToUpdate
         })
       });
     } catch (err) {
       console.error("Failed to update attempt state:", err);
     }
-  }, [attemptDetails?.id]);
+  }, [attemptDetails?.id, examId]);
 
   const handleAnswerSelect = useCallback(async (questionId, option) => {
     const qIndex = questions.findIndex(q => q.id === questionId);
@@ -1308,7 +1310,7 @@ export default function ExamTakingPage() {
         console.error("Failed to generate handoff token for enforcement screen:", e);
       }
 
-      const baseUrl = window.location.href;
+      const baseUrl = getClientOrigin() + window.location.pathname + window.location.search;
       const launchUrl = `rushless-safer://lock?url=${encodeURIComponent(baseUrl)}${handoffToken ? `&handoff_token=${handoffToken}` : ''}`;
 
       document.body.innerHTML = `
@@ -1407,11 +1409,11 @@ export default function ExamTakingPage() {
           const resCount = await fetch('/api/auth/generate-token', { method: 'POST' });
           if (resCount.ok) {
             const dataRes = await resCount.json();
-            const protocol = window.location.protocol === 'https:' ? 'sebs://' : 'seb://';
-            const host = window.location.host;
-            const clientProtocol = window.location.protocol.replace(':', '');
-            const clientHost = window.location.host;
-            const launchUrl = `${protocol}${host}/api/exams/${examId}/seb-config?token=${dataRes.token}&clientProtocol=${clientProtocol}&clientHost=${clientHost}`;
+            const clientUrl = new URL(getClientOrigin());
+            const protocol = clientUrl.protocol === 'https:' ? 'sebs://' : 'seb://';
+            const clientProtocol = clientUrl.protocol.replace(':', '');
+            const clientHost = clientUrl.host;
+            const launchUrl = `${protocol}${clientHost}/api/exams/${examId}/seb-config?token=${dataRes.token}&clientProtocol=${clientProtocol}&clientHost=${clientHost}`;
             window.location.href = launchUrl;
           } else {
             alert('Gagal membuat token autentikasi SEB. Coba muat ulang halaman.');
@@ -1487,8 +1489,8 @@ export default function ExamTakingPage() {
         console.error("Failed to generate handoff token for Geschool enforcement screen:", e);
       }
 
-      const baseUrl = window.location.origin + window.location.pathname;
-      const finalRedirectUrl = window.location.origin + `/api/auth/handoff?token=${handoffToken}&redirect=${encodeURIComponent(window.location.href)}`;
+      const baseUrl = getClientOrigin() + window.location.pathname;
+      const finalRedirectUrl = getClientOrigin() + `/api/auth/handoff?token=${handoffToken}&redirect=${encodeURIComponent(window.location.href)}`;
       const launchUrl = `geschool://open?url=${encodeURIComponent(finalRedirectUrl)}`;
 
       document.body.innerHTML = `
@@ -1541,6 +1543,34 @@ export default function ExamTakingPage() {
       document.removeEventListener('visibilitychange', handleVisibility);
     };
   }, [flushAnswersBeacon, attemptDetails?.id]);
+
+  // 1b. Heartbeat kehadiran ke Redis (POST /api/online).
+  // timer-stream SSE juga memperbarui presence, tetapi heartbeat eksplisit ini
+  // memastikan status online tetap hidup walau SSE terputus sementara.
+  useEffect(() => {
+    if (!examId || !attemptDetails?.id) return;
+
+    let stopped = false;
+    const sendHeartbeat = () => {
+      if (stopped) return;
+      fetch('/api/online', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ examId: Number(examId) }),
+        keepalive: true,
+      }).catch(() => {
+        // Offline sesaat: timer-stream / request berikutnya akan memperbarui lagi.
+      });
+    };
+
+    sendHeartbeat();
+    const heartbeatTimer = setInterval(sendHeartbeat, 30000);
+
+    return () => {
+      stopped = true;
+      clearInterval(heartbeatTimer);
+    };
+  }, [attemptDetails?.id, examId]);
 
   // 1. Logic for 1-second decrement
   useEffect(() => {

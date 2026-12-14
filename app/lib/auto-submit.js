@@ -2,6 +2,11 @@ import { query, transaction } from '@/app/lib/db';
 import redis, { isRedisReady } from '@/app/lib/redis';
 import { gradeAnswers, upsertStudentAnswers } from '@/app/lib/grading';
 import { archiveTempAnswers } from '@/app/lib/temp-archive';
+import {
+    clearAttemptAnswerBuffer,
+    persistTemporaryAnswers,
+    readBufferedAnswers,
+} from '@/app/lib/exam-buffer';
 
 /**
  * Calculates the scheduled end timestamp (UNIX seconds) for a given attempt.
@@ -14,12 +19,31 @@ function calcEndTs(settings, attempt) {
     }
 }
 
+function isDeadlockError(error) {
+    return error?.code === 'ER_LOCK_DEADLOCK'
+        || error?.code === 'ER_LOCK_WAIT_TIMEOUT'
+        || error?.errno === 1213
+        || error?.errno === 1205;
+}
+
+async function withDeadlockRetry(fn, attempts = 3) {
+    for (let i = 0; i < attempts; i++) {
+        try {
+            return await fn();
+        } catch (error) {
+            if (!isDeadlockError(error) || i >= attempts - 1) throw error;
+            await new Promise((resolve) => setTimeout(resolve, 30 + Math.random() * 70));
+        }
+    }
+    return undefined;
+}
+
 /**
  * Kumpulkan jawaban terakhir siswa.
  * Sumber: MySQL (rhs_temporary_answer) + Redis (temp:ans) sebagai pelengkap,
  * karena Redis ditulis lebih dulu dan bisa Holds jawaban yang gagal masuk MySQL.
  */
-async function collectTempAnswers(userId, examId) {
+async function collectTempAnswers(userId, examId, attemptId) {
     const answersMap = {};
 
     const tempAnswers = await query({
@@ -45,6 +69,17 @@ async function collectTempAnswers(userId, examId) {
         }
     }
 
+    // Buffer baru (exam:ans:<attemptId>) adalah tulisan paling baru, jadi
+    // menimpa hasil flush MariaDB/key legacy.
+    const buffered = await readBufferedAnswers(attemptId);
+    for (const [qid, val] of Object.entries(buffered)) {
+        if (val !== null && val !== undefined && val !== '') {
+            answersMap[String(qid)] = val;
+        } else {
+            delete answersMap[String(qid)];
+        }
+    }
+
     return answersMap;
 }
 
@@ -55,16 +90,36 @@ async function collectTempAnswers(userId, examId) {
  * Returns true on success, false on error or if already submitted.
  */
 export async function autoSubmitAttempt(attempt) {
+    let submitLockToken = null;
+    const submitLockKey = `lock:submit:${attempt.id}`;
+
+    if (isRedisReady()) {
+        const token = `auto-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+        const acquired = await redis.set(submitLockKey, token, 'EX', 30, 'NX').catch(() => null);
+        if (acquired !== 'OK') {
+            // Submit manual / auto-submit lain sedang memproses attempt ini.
+            return false;
+        }
+        submitLockToken = token;
+    }
+
     try {
-        // Jawaban terakhir siswa (MySQL + Redis)
-        const answersMap = await collectTempAnswers(attempt.user_id, attempt.exam_id);
+        // Jawaban terakhir siswa (MySQL + Redis legacy + buffer attempt)
+        const answersMap = await collectTempAnswers(attempt.user_id, attempt.exam_id, attempt.id);
+
+        // Pastikan arsip jawaban sementara memuat data buffer terbaru.
+        await persistTemporaryAnswers({
+            userId: attempt.user_id,
+            examId: attempt.exam_id,
+            answers: answersMap,
+        }).catch(() => {});
 
         // Penilaian memakai helper yang SAMA dengan submit manual
         // (support PGK, essay keyword, matching, bobot poin)
         const { score, maxPoints, earnedPoints, rows } = await gradeAnswers(attempt.exam_id, answersMap);
 
         // Atomically claim + complete the attempt inside a transaction
-        const submitted = await transaction(async (txQuery) => {
+        const submitted = await withDeadlockRetry(() => transaction(async (txQuery) => {
             // Step 1 (IDEMPOTENT GATE): Try to claim this attempt.
             // The WHERE clause ensures only one concurrent process can succeed.
             const updateResult = await txQuery({
@@ -103,11 +158,38 @@ export async function autoSubmitAttempt(attempt) {
                     redis.srem(`user:active_exams:${attempt.user_id}`, attempt.exam_id)
                 ]).catch(() => {});
             }
+            await clearAttemptAnswerBuffer(attempt.id, {
+                userId: attempt.user_id,
+                examId: attempt.exam_id,
+            });
 
             return updateResult.affectedRows > 0;
-        });
+        }));
 
         if (submitted) {
+            if (isRedisReady()) {
+                const countKey = `exam:attempt-count:${attempt.user_id}:${attempt.exam_id}`;
+                const attemptCount = await redis
+                    .get(countKey)
+                    .then((value) => Number.parseInt(value || '1', 10) || 1)
+                    .catch(() => 1);
+                await redis
+                    .set(
+                        `exam:submitted:${attempt.user_id}:${attempt.exam_id}`,
+                        JSON.stringify({ attemptId: attempt.id, score, status: 'completed', count: attemptCount }),
+                        'EX',
+                        7 * 24 * 60 * 60,
+                    )
+                    .catch(() => {});
+                await redis
+                    .set(
+                        `exam:submitted-result:${attempt.id}`,
+                        JSON.stringify({ score, show_result: null }),
+                        'EX',
+                        60,
+                    )
+                    .catch(() => {});
+            }
             console.log(`[AutoSubmit] Attempt ${attempt.id} (user=${attempt.user_id}, exam=${attempt.exam_id}) auto-submitted. Score: ${score.toFixed(1)} (${earnedPoints.toFixed(1)}/${maxPoints.toFixed(1)} poin, ${Object.keys(answersMap).length} jawaban)`);
         } else {
             console.log(`[AutoSubmit] Attempt ${attempt.id} sudah selesai diproses proses lain (jawaban tetap disimpan).`);
@@ -116,6 +198,15 @@ export async function autoSubmitAttempt(attempt) {
     } catch (err) {
         console.error(`[AutoSubmit] Failed for attempt ${attempt.id}:`, err.message);
         return false;
+    } finally {
+        if (submitLockToken && isRedisReady()) {
+            try {
+                const current = await redis.get(submitLockKey);
+                if (current === submitLockToken) await redis.del(submitLockKey);
+            } catch {
+                // Lock akan kedaluwarsa sendiri.
+            }
+        }
     }
 }
 
@@ -230,8 +321,10 @@ export async function safeguardAnswers(attemptId, examId, userId) {
         });
         if (attemptRow.length === 0) return false;
 
-        const answersMap = await collectTempAnswers(userId, examId);
+        const answersMap = await collectTempAnswers(userId, examId, attemptId);
         if (Object.keys(answersMap).length === 0) return false;
+
+        await persistTemporaryAnswers({ userId, examId, answers: answersMap }).catch(() => {});
 
         const { rows } = await gradeAnswers(examId, answersMap);
 
@@ -250,6 +343,7 @@ export async function safeguardAnswers(attemptId, examId, userId) {
         if (isRedisReady()) {
             await redis.del(`temp:ans:${userId}:${examId}`).catch(() => {});
         }
+        await clearAttemptAnswerBuffer(attemptId, { userId, examId });
 
         console.log(`[AutoSubmit] Safeguard: ${rows.length} jawaban diamankan untuk attempt ${attemptId}`);
         return true;

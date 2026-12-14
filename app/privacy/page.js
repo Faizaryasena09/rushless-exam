@@ -95,7 +95,7 @@ const EnglishContent = () => (
                     <h2 className="text-xl font-bold text-emerald-900 mb-3">2. Data Storage & Sharing</h2>
                     <div className="prose prose-emerald text-emerald-800/80 leading-relaxed">
                         <p className="mb-4">
-                            <strong>Host Server Storage:</strong> All data collected by this application is stored strictly on the provider's hosting server.
+                            <strong>Host Server Storage:</strong> All data collected by this application is stored strictly on the provider&apos;s hosting server.
                         </p>
                         <div className="bg-white/60 p-4 rounded-xl border border-emerald-200/50 flex items-start gap-3">
                             <ShieldCheck className="w-5 h-5 text-emerald-600 mt-0.5 flex-shrink-0" />
