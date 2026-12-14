@@ -42,7 +42,8 @@ import http from 'k6/http';
 import { check, sleep, fail } from 'k6';
 import { Trend, Counter, Rate } from 'k6/metrics';
 
-const BASE_URL = (__ENV.BASE_URL || 'http://localhost:3000').replace(/\/+$/, '');
+const DEFAULT_BASE_URL = 'https://benchrush.kodealab.web.id';
+const BASE_URL = (__ENV.BASE_URL || __ENV.TARGET_URL || DEFAULT_BASE_URL).replace(/\/+$/, '');
 const ADMIN_USER = __ENV.ADMIN_USER || 'admin';
 const ADMIN_PASS = __ENV.ADMIN_PASS || 'admin';
 const STUDENT_PASS = __ENV.STUDENT_PASS || 'BenchPass123!';
@@ -149,7 +150,12 @@ function cookiesToHeader(cookies) {
 
 function jsonParams(jar, step, timeout) {
   const params = {
-    headers: { 'Content-Type': 'application/json' },
+    headers: {
+      'Content-Type': 'application/json',
+      // Sinkron dengan target HTTPS; cookie jar k6 mengikuti domain BASE_URL.
+      Origin: BASE_URL,
+      Referer: `${BASE_URL}/`,
+    },
     tags: { step: step || 'unknown' },
   };
   if (jar) params.jar = jar;

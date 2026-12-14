@@ -14,9 +14,10 @@ import {
   readBufferedAnswers,
 } from '@/app/lib/exam-buffer';
 
-// Toleransi singkat (detik) agar simpan jawaban pada detik-detik terakhir
-// tidak gagal karena latensi jaringan / selisih jam.
-const SAVE_DEADLINE_GRACE_SECONDS = 15;
+// Toleransi (detik) agar simpan jawaban pada detik-detik terakhir tidak gagal
+// karena latensi jaringan / selisih jam. Disamakan dengan grace period submit
+// agar jawaban yang tersinkron ulang setelah koneksi pulih tetap diterima.
+const SAVE_DEADLINE_GRACE_SECONDS = 60;
 
 async function getSession() {
   const cookieStore = await cookies();

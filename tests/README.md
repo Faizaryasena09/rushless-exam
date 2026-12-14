@@ -12,15 +12,16 @@ Suite uji beban otomatis untuk alur ujian `rushless-exam`:
 
 ## Prasyarat
 
-- Aplikasi berjalan di `http://localhost:3000` (`npm run dev`).
+- Target benchmark default: `https://benchrush.kodealab.web.id`.
+- Untuk pengujian lokal, override `BASE_URL=http://localhost:3000`.
 - Grafana k6 terpasang:
 
 ```powershell
 winget install k6 --source winget
 ```
 
-- Kredensial admin lokal. Tambahkan ke `.env.local` (opsional; fallback
-  `admin`/`admin`):
+- Kredensial admin benchmark. Tambahkan ke environment atau `.env.local`
+  (opsional; fallback `admin`/`admin`):
 
 ```env
 ADMIN_USER=nama_admin
@@ -41,10 +42,12 @@ Konfigurasi lewat environment variable (opsional):
 
 | Variabel | Default | Keterangan |
 | --- | --- | --- |
-| `BASE_URL` | `http://localhost:3000` | Target aplikasi |
+| `BASE_URL` | `https://benchrush.kodealab.web.id` | Target aplikasi (HTTPS) |
+| `TARGET_URL` | alias `BASE_URL` | Alternatif override target |
 | `TOTAL_STUDENTS` | `1000` | Jumlah akun siswa yang dibuat |
 | `MAX_VUS` | `1000` | Puncak VU (stage diskalakan otomatis) |
-| `EXAM_DURATION_SECONDS` | `120` | Lama loop aktivitas ujian per VU || `STUDENT_PASS` | `BenchPass123!` | Password seragam siswa |
+| `EXAM_DURATION_SECONDS` | `120` | Lama loop aktivitas ujian per VU |
+| `STUDENT_PASS` | `BenchPass123!` | Password seragam siswa |
 | `ADMIN_USER` / `ADMIN_PASS` | `admin` / `admin` | Kredensial admin |
 | `IMPORT_CHUNK` | `100` | Jumlah user per request bulk import |
 | `SKIP_PRECLEAN` | `0` | Set `1` untuk melewati pembersihan sisa run lama |
@@ -53,7 +56,14 @@ Konfigurasi lewat environment variable (opsional):
 Contoh PowerShell:
 
 ```powershell
-$env:MAX_VUS=500; $env:TOTAL_STUDENTS=500; npm run benchmark
+# Target default HTTPS
+npm run benchmark
+
+# Override target lokal
+$env:BASE_URL="http://localhost:3000"; npm run benchmark
+
+# Atau memakai alias TARGET_URL
+$env:TARGET_URL="https://benchrush.kodealab.web.id"; npm run benchmark
 
 # 1.200 VUs
 $env:TOTAL_STUDENTS=1200; $env:MAX_VUS=1200; npm run benchmark

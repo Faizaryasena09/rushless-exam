@@ -156,17 +156,42 @@ export async function GET(request) {
                     // The isSubmitting guard prevents overlapping concurrent submissions
                     // from multiple interval ticks firing close together.
                     if (seconds_left === 0) {
+                        let autoSubmitted = false;
                         if (!isSubmitting) {
                             isSubmitting = true;
                             try {
-                                await autoSubmitAttemptIfExpired(attempt.id, examId, userId);
+                                autoSubmitted = await autoSubmitAttemptIfExpired(attempt.id, examId, userId);
                             } finally {
                                 isSubmitting = false;
                             }
                         }
-                        // Notify client that the attempt is now completed
-                        safeEnqueue(`data: ${JSON.stringify({ seconds_left: 0, status: 'completed', auto_submitted: true })}\n\n`);
-                        clearInterval(intervalId);
+
+                        if (autoSubmitted) {
+                            // Notify client that the attempt is now completed
+                            safeEnqueue(`data: ${JSON.stringify({ seconds_left: 0, status: 'completed', auto_submitted: true })}\n\n`);
+                            clearInterval(intervalId);
+                            return;
+                        }
+
+                        // Auto-submit menunggu grace period jaringan. Jangan klaim
+                        // completed lebih awal: biarkan klien yang baru tersambung
+                        // mengirim submit + snapshot jawaban terakhirnya dulu.
+                        const statusRows = await query({
+                            query: 'SELECT status FROM rhs_exam_attempts WHERE id = ? AND user_id = ? LIMIT 1',
+                            values: [attempt.id, userId],
+                        }).catch(() => []);
+                        if (statusRows[0]?.status && statusRows[0].status !== 'in_progress') {
+                            safeEnqueue(`data: ${JSON.stringify({ seconds_left: 0, status: 'completed', auto_submitted: true })}\n\n`);
+                            clearInterval(intervalId);
+                            return;
+                        }
+
+                        safeEnqueue(`data: ${JSON.stringify({
+                            seconds_left: 0,
+                            time_extension: attempt.time_extension,
+                            status: 'in_progress',
+                            grace_period: true
+                        })}\n\n`);
                         return;
                     }
 

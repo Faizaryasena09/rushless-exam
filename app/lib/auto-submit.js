@@ -9,6 +9,16 @@ import {
 } from '@/app/lib/exam-buffer';
 
 /**
+ * Grace period jaringan (detik) setelah waktu resmi ujian berakhir.
+ *
+ * Auto-submit sengaja menunggu selama ini agar siswa yang koneksinya putus
+ * di sisa detik terakhir masih punya kesempatan menyambung kembali dan
+ * mengirim snapshot jawaban terbaru. Nilainya dibuat >= grace submit agar
+ * auto-submit tidak mendahului submit siswa yang baru pulih koneksinya.
+ */
+export const AUTO_SUBMIT_GRACE_SECONDS = Number(process.env.EXAM_SUBMIT_NETWORK_GRACE_SECONDS) || 120;
+
+/**
  * Calculates the scheduled end timestamp (UNIX seconds) for a given attempt.
  */
 function calcEndTs(settings, attempt) {
@@ -250,7 +260,7 @@ export async function autoSubmitExpiredAttempts() {
         let submittedCount = 0;
         for (const attempt of expiredAttempts) {
             const endTs = calcEndTs(attempt, attempt); // settings fields are on same row
-            if (attempt.now_ts >= endTs) {
+            if (attempt.now_ts >= endTs + AUTO_SUBMIT_GRACE_SECONDS) {
                 const ok = await autoSubmitAttempt(attempt);
                 if (ok) submittedCount++;
             }
@@ -299,7 +309,8 @@ export async function autoSubmitAttemptIfExpired(attemptId, examId, userId) {
 
         const attempt = rows[0];
         const endTs = calcEndTs(attempt, attempt);
-        if (attempt.now_ts < endTs) return false; // Not expired yet
+        // Tunggu grace period jaringan sebelum diklaim selesai oleh server.
+        if (attempt.now_ts < endTs + AUTO_SUBMIT_GRACE_SECONDS) return false; // Not expired yet
 
         return await autoSubmitAttempt(attempt);
     } catch (err) {

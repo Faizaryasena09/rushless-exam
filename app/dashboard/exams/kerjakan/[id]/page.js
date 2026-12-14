@@ -750,6 +750,17 @@ export default function ExamTakingPage() {
     buttons: ['bold', 'italic', 'underline', 'strikethrough', '|', 'ul', 'ol', '|', 'font', 'fontsize', 'brush', 'paragraph', '|', 'image', 'table', 'link', '|', 'align', 'undo', 'redo', '|', 'hr', 'eraser', 'fullsize']
   }), []);
   const finishExamHandled = useRef(false);
+  const submitExamRef = useRef(null);
+  const timeLeftRef = useRef(null);
+  // Salinan jawaban terbaru di memori. Dipakai saat submit agar snapshot yang
+  // dikirim tidak pernah tertinggal satu render dari state React.
+  const answersRef = useRef({});
+  // Antrean jawaban yang gagal tersimpan ke server (biasanya karena offline).
+  // Disimpan di Map in-memory, bukan localStorage, supaya autosave tetap
+  // langsung ke server dan ringan. Key = questionId, value = jawaban terkini
+  // (null berarti jawaban dikosongkan).
+  const pendingAnswersRef = useRef(new Map());
+  const pendingFlushInFlightRef = useRef(false);
   const initExamRef = useRef(false);
   // Menahan enforceRushlessSafer supaya hanya dieksekusi sekali (lihat fungsinya).
   const secureBrowserCheckedRef = useRef(false);
@@ -766,6 +777,125 @@ export default function ExamTakingPage() {
   // Jawaban juga dicerminkan ke localStorage sebagai cadangan terakhir,
   // supaya tidak hilang saat tab ditutup / koneksi putus.
   const lsAnswersKey = `exam_answers_backup_${examId}`;
+
+  // Selalu simpan salinan jawaban terbaru untuk snapshot submit.
+  useEffect(() => {
+    answersRef.current = answers;
+  }, [answers]);
+
+  useEffect(() => {
+    timeLeftRef.current = timeLeft;
+  }, [timeLeft]);
+
+  // Catat jawaban yang gagal terkirim. Nilai terbaru selalu menang, jadi bila
+  // siswa mengubah jawaban yang sama berkali-kali saat offline, hanya jawaban
+  // terakhir yang dikirim ulang.
+  const rememberPendingAnswer = useCallback((questionId, value) => {
+    pendingAnswersRef.current.set(String(questionId), value === undefined ? null : value);
+  }, []);
+
+  // Snapshot final: state React + antrean offline. Dipakai payload submit agar
+  // server bisa melakukan merge akhir sebelum scoring.
+  const buildAnswerSnapshot = useCallback(() => {
+    const snapshot = { ...answersRef.current, ...answers };
+    pendingAnswersRef.current.forEach((value, key) => {
+      if (value === null || value === undefined || value === '') {
+        delete snapshot[key];
+      } else {
+        snapshot[key] = value;
+      }
+    });
+    return snapshot;
+  }, [answers]);
+
+  // Kirim ulang seluruh antrean offline dalam satu request batch.
+  // Entri hanya dihapus dari antrean bila nilainya tidak berubah selama
+  // request berjalan, sehingga jawaban yang lebih baru tidak ikut terhapus.
+  const flushPendingAnswers = useCallback(async () => {
+    if (!attemptDetails?.id) return false;
+    if (pendingAnswersRef.current.size === 0) return true;
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) return false;
+    if (pendingFlushInFlightRef.current) return false;
+
+    const snapshot = new Map(pendingAnswersRef.current);
+    const payload = {};
+    snapshot.forEach((value, key) => {
+      payload[key] = value;
+    });
+
+    pendingFlushInFlightRef.current = true;
+    try {
+      setSaveStatus('saving');
+      const response = await fetch('/api/exams/temporary-answer', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ examId: Number(examId), answers: payload }),
+        keepalive: true,
+      });
+      if (!response.ok) {
+        setSaveStatus('error');
+        return false;
+      }
+
+      snapshot.forEach((value, key) => {
+        if (pendingAnswersRef.current.get(key) === value) {
+          pendingAnswersRef.current.delete(key);
+        }
+      });
+
+      if (pendingAnswersRef.current.size === 0) {
+        setSaveStatus('saved');
+        setTimeout(() => setSaveStatus('idle'), 3000);
+      } else {
+        setSaveStatus('saving');
+      }
+      return pendingAnswersRef.current.size === 0;
+    } catch (error) {
+      console.error('Failed to flush pending answers:', error);
+      setSaveStatus('error');
+      return false;
+    } finally {
+      pendingFlushInFlightRef.current = false;
+    }
+  }, [attemptDetails?.id, examId]);
+
+  // Autosave satu jawaban. Bila offline / request gagal, jawaban tetap
+  // ditahan di pendingAnswersRef dan akan dikirim ulang saat online.
+  const saveTemporaryAnswer = useCallback(async (questionId, value) => {
+    if (!attemptDetails?.id) return;
+    const normalized = value === undefined ? null : value;
+
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      rememberPendingAnswer(questionId, normalized);
+      setSaveStatus('error');
+      return;
+    }
+
+    try {
+      setSaveStatus('saving');
+      const response = await fetch('/api/exams/temporary-answer', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ examId, questionId, selectedOption: normalized }),
+      });
+      if (response.ok) {
+        const key = String(questionId);
+        const queued = pendingAnswersRef.current.get(key);
+        if (queued === undefined || queued === normalized) {
+          pendingAnswersRef.current.delete(key);
+        }
+        setSaveStatus('saved');
+        setTimeout(() => setSaveStatus('idle'), 3000);
+      } else {
+        rememberPendingAnswer(questionId, normalized);
+        setSaveStatus('error');
+      }
+    } catch (error) {
+      console.error('Failed to save temporary answer:', error);
+      rememberPendingAnswer(questionId, normalized);
+      setSaveStatus('error');
+    }
+  }, [attemptDetails?.id, examId, rememberPendingAnswer]);
 
   // Flush semua jawaban ke server (dipakai saat unload / sebelum menutup halaman)
   const flushAnswersBeacon = useCallback(() => {
@@ -829,11 +959,20 @@ export default function ExamTakingPage() {
       const response = await fetch('/api/exams/submit', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ examId, answers, attemptId: attemptDetails.id, isForce: isAutoSubmit }),
+        body: JSON.stringify({
+          examId,
+          answers: buildAnswerSnapshot(),
+          attemptId: attemptDetails.id,
+          isForce: isAutoSubmit
+        }),
       });
 
       const resultData = await response.json();
       if (!response.ok) throw new Error(resultData.message || 'Failed to submit exam.');
+
+      // Semua jawaban sudah ikut snapshot submit; antrean offline tidak perlu
+      // dikirim ulang lagi.
+      pendingAnswersRef.current.clear();
 
       // Clear instruction confirmation + backup jawaban untuk exam ini on successful submit
       if (typeof window !== 'undefined') {
@@ -888,7 +1027,13 @@ export default function ExamTakingPage() {
       alert(`Error: ${err.message}`);
       finishExamHandled.current = false;
     }
-  }, [examId, answers, router, attemptDetails, logAction, examDetails?.show_result]);
+  }, [examId, buildAnswerSnapshot, router, attemptDetails, logAction, examDetails?.show_result]);
+
+  // Simpan referensi submit terbaru agar listener reconnect selalu memakai
+  // closure dengan jawaban terkini tanpa perlu re-subscribe.
+  useEffect(() => {
+    submitExamRef.current = submitExam;
+  }, [submitExam]);
 
   // Pengaman jawaban: kirim jawaban yang ada di memory ke server tanpa
   // langsung berpindah halaman. Aman dipanggil saat attempt sudah completed
@@ -901,7 +1046,7 @@ export default function ExamTakingPage() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           examId: Number(examId),
-          answers,
+          answers: buildAnswerSnapshot(),
           attemptId: attemptDetails.id,
           isForce: true
         }),
@@ -910,7 +1055,7 @@ export default function ExamTakingPage() {
     } catch (e) {
       // abaikan
     }
-  }, [examId, answers, attemptDetails?.id]);
+  }, [examId, buildAnswerSnapshot, attemptDetails?.id]);
 
   // Disimpan lewat ref supaya handler SSE tidak perlu re-subscribe
   // setiap kali ada jawaban yang berubah.
@@ -1078,24 +1223,8 @@ export default function ExamTakingPage() {
       return { ...prev, [questionId]: newAnswer };
     });
 
-    try {
-      setSaveStatus('saving');
-      const response = await fetch('/api/exams/temporary-answer', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ examId, questionId, selectedOption: newAnswer || null }),
-      });
-      if (response.ok) {
-        setSaveStatus('saved');
-        setTimeout(() => setSaveStatus('idle'), 3000);
-      } else {
-        setSaveStatus('error');
-      }
-    } catch (error) {
-      console.error('Failed to save temporary answer:', error);
-      setSaveStatus('error');
-    }
-  }, [examId, questions, answers, logAction]);
+    await saveTemporaryAnswer(questionId, newAnswer || null);
+  }, [questions, answers, logAction, saveTemporaryAnswer]);
 
   // Dispatcher stabil agar kartu opsi yang di-memo tidak ikut render ulang
   // hanya karena identitas handleAnswerSelect berubah saat jawaban diperbarui.
@@ -1131,24 +1260,8 @@ export default function ExamTakingPage() {
       return { ...prev, [questionId]: newAnswer };
     });
 
-    try {
-      setSaveStatus('saving');
-      const response = await fetch('/api/exams/temporary-answer', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ examId, questionId, selectedOption: newAnswer || null }),
-      });
-      if (response.ok) {
-        setSaveStatus('saved');
-        setTimeout(() => setSaveStatus('idle'), 3000);
-      } else {
-        setSaveStatus('error');
-      }
-    } catch (error) {
-      console.error('Failed to save matrix answer:', error);
-      setSaveStatus('error');
-    }
-  }, [examId, questions, answers, logAction]);
+    await saveTemporaryAnswer(questionId, newAnswer || null);
+  }, [questions, answers, logAction, saveTemporaryAnswer]);
 
   const handleEssayChange = async (questionId, text) => {
     // Guard: jangan buat objek baru bila isinya sama (cekal loop render)
@@ -1156,24 +1269,8 @@ export default function ExamTakingPage() {
   };
 
   const saveEssayAnswer = useCallback(async (questionId, text) => {
-    try {
-      setSaveStatus('saving');
-      const response = await fetch('/api/exams/temporary-answer', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ examId, questionId, selectedOption: text }),
-      });
-      if (response.ok) {
-        setSaveStatus('saved');
-        setTimeout(() => setSaveStatus('idle'), 3000);
-      } else {
-        setSaveStatus('error');
-      }
-    } catch (error) {
-      console.error('Failed to save essay answer:', error);
-      setSaveStatus('error');
-    }
-  }, [examId]);
+    await saveTemporaryAnswer(questionId, text);
+  }, [saveTemporaryAnswer]);
 
   // Debounce: jawaban essay disimpan otomatis 1.2 detik setelah berhenti mengetik,
   // supaya tidak hilang walau tab ditutup / koneksi terputus di tengah mengetik.
@@ -1199,23 +1296,7 @@ export default function ExamTakingPage() {
     if (currentQuestion?.id === questionId && currentQuestion?.question_type === 'matching') {
       // Force re-render of matching select
     }
-    try {
-      setSaveStatus('saving');
-      const response = await fetch('/api/exams/temporary-answer', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ examId, questionId, selectedOption: null }),
-      });
-      if (response.ok) {
-        setSaveStatus('saved');
-        setTimeout(() => setSaveStatus('idle'), 3000);
-      } else {
-        setSaveStatus('error');
-      }
-    } catch (error) {
-      console.error('Failed to clear temporary answer:', error);
-      setSaveStatus('error');
-    }
+    await saveTemporaryAnswer(questionId, null);
   };
 
   const handleToggleDoubtful = (questionId) => {
@@ -1571,6 +1652,38 @@ export default function ExamTakingPage() {
       clearInterval(heartbeatTimer);
     };
   }, [attemptDetails?.id, examId]);
+
+  // 1c. Pemulihan offline: saat koneksi kembali, seluruh jawaban yang tertahan
+  // di pendingAnswersRef dikirim ulang dalam satu batch. Jika waktu ujian sudah
+  // habis saat offline, submit otomatis dijalankan ulang dengan snapshot
+  // jawaban terbaru supaya server masih sempat merge sebelum penilaian akhir.
+  useEffect(() => {
+    if (!attemptDetails?.id) return undefined;
+
+    const handleOnline = () => {
+      setIsOnline(true);
+      flushPendingAnswers();
+
+      if (timeLeftRef.current !== null && timeLeftRef.current <= 0 && !finishExamHandled.current) {
+        submitExamRef.current?.(true);
+      }
+    };
+
+    window.addEventListener('online', handleOnline);
+
+    // Jaring pengaman tambahan: bila browser tidak memicu event online
+    // (mis. koneksi lambat pulih), coba flush berkala selama masih ada antrean.
+    const retryTimer = setInterval(() => {
+      if (pendingAnswersRef.current.size > 0) {
+        flushPendingAnswers();
+      }
+    }, 10000);
+
+    return () => {
+      window.removeEventListener('online', handleOnline);
+      clearInterval(retryTimer);
+    };
+  }, [attemptDetails?.id, flushPendingAnswers]);
 
   // 1. Logic for 1-second decrement
   useEffect(() => {

@@ -4,9 +4,12 @@
 // -----------------------------------------------------------------------------
 // Menjalankan tests/benchmark.k6.js dengan Grafana k6 secara otomatis:
 //   1. Cek k6 terpasang (tampilkan perintah instalasi bila belum).
-//   2. Cek server target http://localhost:3000 hidup.
+//   2. Cek server target https://benchrush.kodealab.web.id hidup.
 //   3. Baca konfigurasi dari .env / .env.local.
 //   4. Jalankan k6 dan tampilkan ringkasan hasil yang mudah dibaca.
+//
+// Target default: https://benchrush.kodealab.web.id
+// Override: BASE_URL atau TARGET_URL (environment variable).
 //
 // Pemakaian:
 //   npm run benchmark
@@ -25,7 +28,7 @@ const SUMMARY_FILE = path.join(ROOT, 'tests', 'benchmark-summary.json');
 const K6_SCRIPT = 'tests/benchmark.k6.js';
 
 const DEFAULTS = {
-  BASE_URL: 'http://localhost:3000',
+  BASE_URL: 'https://benchrush.kodealab.web.id',
   ADMIN_USER: 'admin',
   ADMIN_PASS: 'admin',
   TOTAL_STUDENTS: '2500',
@@ -97,6 +100,16 @@ function loadConfig() {
     const fromProcess = process.env[key];
     config[key] = fromProcess !== undefined ? fromProcess : (fileEnv[key] !== undefined ? fileEnv[key] : DEFAULTS[key]);
   }
+
+  // TARGET_URL adalah alias BASE_URL (dukungan override benchmark lama).
+  const targetOverride = process.env.TARGET_URL || fileEnv.TARGET_URL;
+  if (!process.env.BASE_URL && !fileEnv.BASE_URL && targetOverride) {
+    config.BASE_URL = targetOverride;
+  }
+  if (typeof config.BASE_URL === 'string') {
+    config.BASE_URL = config.BASE_URL.trim().replace(/\/+$/, '');
+  }
+
   // Teruskan seluruh env file agar fleksibel (mis. IMPORT_CHUNK).
   return { ...fileEnv, ...config, ...pickProcessBenchEnv() };
 }
@@ -158,8 +171,9 @@ async function checkServer(baseUrl) {
     console.log(`  ${paint('green', '✓')} Server aktif (HTTP ${res.status}).`);
   } catch (error) {
     fail(
-      `Server ${baseUrl} tidak dapat dihubungi.\n` +
-        `  Jalankan aplikasi terlebih dahulu: ${paint('bold', 'npm run dev')}\n` +
+      `Target ${baseUrl} tidak dapat dihubungi.\n` +
+        `  Pastikan domain/HTTPS aktif, atau override target lokal: ` +
+        `${paint('bold', '$env:BASE_URL="http://localhost:3000"')}\n` +
         `  Detail: ${error.message}`,
     );
   }
